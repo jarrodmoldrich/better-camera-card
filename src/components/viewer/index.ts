@@ -26,6 +26,11 @@ import './grid';
 
 export interface MediaViewerViewContext {
   seek?: Date;
+
+  // Whether the user is actively scrubbing (dragging) through time on a
+  // timeline: playback is paused while scrubbing (showing the nearest
+  // available frame) and buffers/resumes when scrubbing ends.
+  scrubbing?: boolean;
 }
 
 declare module 'view' {

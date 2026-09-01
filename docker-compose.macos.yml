@@ -1,0 +1,51 @@
+---
+# macOS-friendly dev stack (no devcontainer). Mirrors the services from
+# .devcontainer/frigate-hass-integration/docker-compose.yml, minus the Linux
+# device passthrough (/dev/dri, USB) that Docker Desktop's VM does not have,
+# and with ports published to the host instead of devcontainer forwarding.
+#
+# Usage:
+#   docker compose -f docker-compose.macos.yml up -d
+#   yarn build && yarn preview      # serves the card on http://localhost:10001
+#   open http://localhost:8123      # Home Assistant (auto-login, card dashboard)
+services:
+  homeassistant:
+    image: 'homeassistant/home-assistant:${HA_VERSION:-latest}'
+    restart: unless-stopped
+    cpus: 2
+    mem_limit: 1536m
+    ports:
+      - '8123:8123'
+    environment:
+      - TZ=America/Los_Angeles
+    volumes:
+      - .devcontainer/frigate-hass-integration/.devcontainer/scripts/homeassistant_preconfig.sh:/etc/cont-init.d/preconfig.sh:ro
+      - .devcontainer/frigate-hass-integration/.devcontainer/homeassistant_preconfig:/preconfig.d/01-integration:ro
+      - .devcontainer/homeassistant_preconfig:/preconfig.d/02-card:ro
+      # Avoid mounting the entire config directory so that data is not persisted
+      - .devcontainer/frigate-hass-integration/.devcontainer/homeassistant_config/configuration.yaml:/config/configuration.yaml:ro
+      - .devcontainer/frigate-hass-integration/.devcontainer/homeassistant_config/specific_configuration.yaml:/config/specific_configuration.yaml:ro
+      - .devcontainer/frigate-hass-integration/.devcontainer/homeassistant_config/www:/config/www # For Downloader
+      - .devcontainer/frigate-hass-integration/custom_components:/config/custom_components:ro
+  frigate:
+    image: 'ghcr.io/blakeblackshear/frigate:${FRIGATE_VERSION:-stable}'
+    restart: unless-stopped
+    cpus: 2
+    mem_limit: 2048m
+    shm_size: '128mb'
+    environment:
+      # Frigate 0.16+ blocks go2rtc exec: sources (used for the synthetic
+      # big_buck_bunny stream) unless explicitly allowed.
+      - GO2RTC_ALLOW_ARBITRARY_EXEC=true
+    ports:
+      # 5001 on the host: macOS AirPlay Receiver occupies port 5000.
+      - '5001:5000'
+    volumes:
+      - .devcontainer/frigate-hass-integration/.devcontainer/frigate_media:/media/frigate
+      # Lightweight config (single detector, recording enabled for seek testing)
+      - ./frigate-config.macos.yml:/config/config.yml:ro
+  mqtt:
+    image: eclipse-mosquitto:2
+    restart: unless-stopped
+    volumes:
+      - .devcontainer/frigate-hass-integration/.devcontainer/mosquitto_config/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro

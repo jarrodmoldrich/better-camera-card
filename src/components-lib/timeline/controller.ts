@@ -114,6 +114,10 @@ export class TimelineController {
     | null = null;
   private _ignoreClick = false;
 
+  // The most recent scrub target time for the drag in progress (if any). Used
+  // to finalize the scrub (resume playback) when the pointer is released.
+  private _scrubTarget: Date | null = null;
+
   constructor(host: LitElement) {
     this._host = host;
   }
@@ -127,6 +131,8 @@ export class TimelineController {
     this._timeline = null;
     this._targetBarVisible = false;
     this._pointerHeld = null;
+    this._scrubTarget = null;
+    this._removePointerListeners();
   }
 
   /**
@@ -242,12 +248,14 @@ export class TimelineController {
     const panMode = this.getEffectivePanMode();
     this._panMode =
       panMode === 'pan'
-        ? 'seek'
-        : panMode === 'seek'
-          ? 'seek-in-media'
-          : panMode === 'seek-in-media'
-            ? 'seek-in-camera'
-            : 'pan';
+        ? 'scrub'
+        : panMode === 'scrub'
+          ? 'seek'
+          : panMode === 'seek'
+            ? 'seek-in-media'
+            : panMode === 'seek-in-media'
+              ? 'seek-in-camera'
+              : 'pan';
     this._host.requestUpdate();
   }
 
@@ -299,23 +307,67 @@ export class TimelineController {
     this._timeline.on('click', this._timelineClickHandler.bind(this));
     this._timeline.on('rangechange', this._timelineRangeChangeHandler.bind(this));
 
-    // This complexity exists to ensure we can tell between a click that
-    // causes the timeline zoom/range to change, and a 'static' click on the
-    // // timeline (which may need to trigger a card wide event).
-    this._timeline.on('mouseDown', (ev: TimelineEventPropertiesResult) => {
-      const window = this._timeline?.getWindow();
-      this._pointerHeld = {
-        ...ev,
-        ...(window && { window: window }),
-      };
-      this._ignoreClick = false;
-    });
-    this._timeline.on('mouseUp', () => {
-      this._pointerHeld = null;
-      this._removeTargetBar();
-    });
+    // Pointer events cover both mouse and touch input, so that scrubbing (and
+    // the pre-existing click-vs-drag distinction) works identically for both.
+    // This complexity exists to ensure we can tell between a drag that causes
+    // the timeline zoom/range to change, and a 'static' click on the timeline
+    // (which may need to trigger a card wide event).
+    this._addPointerListeners();
 
     return true;
+  }
+
+  private _addPointerListeners(): void {
+    this._timelineElement?.addEventListener('pointerdown', this._pointerDownHandler);
+    window.addEventListener('pointerup', this._pointerUpHandler);
+    window.addEventListener('pointercancel', this._pointerUpHandler);
+  }
+
+  private _removePointerListeners(): void {
+    this._timelineElement?.removeEventListener('pointerdown', this._pointerDownHandler);
+    window.removeEventListener('pointerup', this._pointerUpHandler);
+    window.removeEventListener('pointercancel', this._pointerUpHandler);
+  }
+
+  private _pointerDownHandler = (ev: PointerEvent): void => {
+    if (!this._timeline) {
+      return;
+    }
+    const window = this._timeline.getWindow();
+    this._pointerHeld = {
+      ...this._timeline.getEventProperties(ev),
+      window,
+    };
+    this._ignoreClick = false;
+  };
+
+  private _pointerUpHandler = (): void => {
+    if (!this._pointerHeld) {
+      return;
+    }
+    this._pointerHeld = null;
+    this._removeTargetBar();
+    this._finalizeScrub();
+  };
+
+  /**
+   * Complete a scrub interaction after the pointer is released: cancel any
+   * pending throttled updates and re-set the view without the scrubbing flag,
+   * which allows the media player to buffer and resume playback.
+   */
+  private _finalizeScrub(): void {
+    const scrubTarget = this._scrubTarget;
+    this._scrubTarget = null;
+
+    if (this.getEffectivePanMode() !== 'scrub' || !scrubTarget || !this._timeline) {
+      return;
+    }
+
+    this._throttledSetViewDuringRangeChange.cancel();
+    void this._scrubTo(scrubTarget, {
+      window: this._timeline.getWindow(),
+      scrubbing: false,
+    });
   }
 
   private _shouldShowGroups(): boolean {
@@ -332,6 +384,7 @@ export class TimelineController {
     const targetBarOn =
       this.shouldSupportSeeking() &&
       (panMode === 'seek' ||
+        panMode === 'scrub' ||
         ((panMode === 'seek-in-camera' || panMode === 'seek-in-media') &&
           this._timeline.getSelection().some((id) => {
             const item = this._source?.dataset?.get(id);
@@ -425,15 +478,20 @@ export class TimelineController {
     const results = view?.queryResults;
     const media = results?.getResults();
     const panMode = this.getEffectivePanMode();
-    if (
-      !media ||
-      !results ||
-      !this._timeline ||
-      !view ||
-      !this._hass ||
-      !this._cameraManager ||
-      panMode === 'pan'
-    ) {
+    if (!this._timeline || !view || !this._hass || !this._cameraManager) {
+      return;
+    }
+
+    if (panMode === 'scrub') {
+      this._scrubTarget = targetTime;
+      await this._scrubTo(targetTime, {
+        window: { start: properties.start, end: properties.end },
+        scrubbing: true,
+      });
+      return;
+    }
+
+    if (!media || !results || panMode === 'pan') {
       return;
     }
 
@@ -501,6 +559,104 @@ export class TimelineController {
     };
   }
 
+  /**
+   * Scrub to a given time in place: the timeline stays where it is and the
+   * media pane updates to show the media at the target time. Scrubbing to the
+   * present (or beyond) returns to the live view. While `scrubbing` is true
+   * the player is paused (showing the nearest available frame); once the user
+   * releases (`scrubbing` false) the player buffers and resumes playback.
+   */
+  private async _scrubTo(
+    targetTime: Date,
+    options: { window: TimelineWindow; scrubbing: boolean },
+  ): Promise<void> {
+    const view = this._viewManagerEpoch?.manager.getView();
+    if (!view || !this._timeline) {
+      return;
+    }
+
+    const timelineContext = this._getTimelineContext(options.window);
+
+    if (targetTime.getTime() >= Date.now()) {
+      // Avoid view churn if the view is already live and not marked as
+      // scrubbing.
+      if (!view.is('live') || view.context?.mediaViewer?.scrubbing) {
+        this._viewManagerEpoch?.manager.setViewByParameters({
+          params: { view: 'live' },
+          modifiers: [
+            new MergeContextViewModifier({
+              mediaViewer: { scrubbing: false },
+              ...timelineContext,
+            }),
+          ],
+        });
+      }
+      return;
+    }
+
+    const mediaViewerContext = {
+      mediaViewer: { seek: targetTime, scrubbing: options.scrubbing },
+    };
+
+    // Prefer seeking within media already in the view results (cheap and
+    // synchronous).
+    const newResults =
+      view.queryResults
+        ?.clone()
+        .selectBestResult(
+          (mediaArray) =>
+            findBestMediaTimeIndex(mediaArray, targetTime, view.camera ?? undefined),
+          {
+            allCameras: true,
+            main: true,
+          },
+        ) ?? null;
+    const selectedItem = newResults?.getSelectedResult();
+    const selectedMedia =
+      selectedItem && ViewItemClassifier.isMedia(selectedItem) ? selectedItem : null;
+
+    if (selectedMedia?.includesTime(targetTime)) {
+      const selectedCamera = selectedMedia.getCameraID();
+      this._viewManagerEpoch?.manager.setViewByParameters({
+        params: {
+          ...(selectedCamera && { camera: selectedCamera }),
+          view: 'media',
+          queryResults: newResults,
+        },
+        modifiers: [
+          new MergeContextViewModifier({ ...mediaViewerContext, ...timelineContext }),
+        ],
+      });
+      return;
+    }
+
+    // Otherwise fall back to fetching the recordings that cover the target
+    // time. Results are cached, so this is cheap after the first fetch in a
+    // given window, and subsequent scrub updates within the fetched recordings
+    // take the synchronous path above.
+    if (this._source?.hasRecordingAt(targetTime)) {
+      const query = this._source.buildRecordingsWindowedQuery(
+        convertRangeToCacheFriendlyTimes(this._getPrefetchWindow(options.window)),
+      );
+      if (query) {
+        await this._viewManagerEpoch?.manager.setViewByParametersWithExistingQuery({
+          baseView: view,
+          params: { view: 'media', query },
+          queryExecutorOptions: {
+            selectResult: {
+              time: { time: targetTime, favorCameraID: view.camera ?? undefined },
+            },
+          },
+          modifiers: [
+            new MergeContextViewModifier({ ...mediaViewerContext, ...timelineContext }),
+          ],
+        });
+      }
+    }
+    // With no media and no recording at the target time the view is left
+    // as-is (the target bar still shows where the user is pointing).
+  }
+
   private async _timelineClickHandler(
     properties: TimelineEventPropertiesResult,
   ): Promise<void> {
@@ -532,6 +688,20 @@ export class TimelineController {
     let drawerAction: 'open' | 'close' = 'close';
 
     if (
+      this.getEffectivePanMode() === 'scrub' &&
+      this.shouldSupportSeeking() &&
+      properties.time &&
+      ['background', 'axis'].includes(properties.what) &&
+      this._timeline
+    ) {
+      // In scrub mode a click on the timeline scrubs to that time in place
+      // (with immediate playback) rather than switching to a separate
+      // recording playback state.
+      await this._scrubTo(properties.time, {
+        window: this._timeline.getWindow(),
+        scrubbing: false,
+      });
+    } else if (
       this._timelineConfig?.show_recordings &&
       properties.time &&
       ['background', 'axis'].includes(properties.what) &&

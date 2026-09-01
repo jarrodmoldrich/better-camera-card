@@ -41,7 +41,7 @@ describe('setProfiles', () => {
         controls: {
           timeline: {
             mode: 'below',
-            pan_mode: 'seek',
+            pan_mode: 'scrub',
           },
         },
       },
@@ -50,7 +50,7 @@ describe('setProfiles', () => {
           timeline: {
             mode: 'below',
             style: 'ribbon',
-            pan_mode: 'seek',
+            pan_mode: 'scrub',
           },
         },
       },

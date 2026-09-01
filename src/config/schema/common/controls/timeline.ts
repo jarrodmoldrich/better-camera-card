@@ -10,7 +10,13 @@ export const timelineCoreConfigDefault = {
   },
 };
 
-const timelinePanModeSchema = z.enum(['pan', 'seek', 'seek-in-media', 'seek-in-camera']);
+const timelinePanModeSchema = z.enum([
+  'pan',
+  'scrub',
+  'seek',
+  'seek-in-media',
+  'seek-in-camera',
+]);
 export type TimelinePanMode = z.infer<typeof timelinePanModeSchema>;
 
 const timelineFormatSchema = z.object({
@@ -42,8 +48,11 @@ export const miniTimelineConfigDefault = {
   mode: 'none' as const,
 
   // The non-`pan` modes seek within playing media, so `pan_mode` only applies
-  // to a mini timeline shown alongside media.
-  pan_mode: 'pan' as const,
+  // to a mini timeline shown alongside media. `scrub` keeps the card in a
+  // single state: dragging seeks through time in place (pausing during the
+  // drag, resuming on release) and returns to live when dragged to the
+  // present.
+  pan_mode: 'scrub' as const,
 
   // Mini-timeline defaults to ribbon style.
   style: 'ribbon' as const,

@@ -395,14 +395,14 @@ export class AdvancedCameraCardViewerCarousel extends LitElement {
     }
 
     if (changedProperties.has('viewManagerEpoch')) {
-      // Seek into the video if the seek time has changed (this is also called
-      // on media load, since the media may or may not have been loaded at
-      // this point).
+      // Seek into the video if the seek time or scrubbing state has changed
+      // (this is also called on media load, since the media may or may not
+      // have been loaded at this point).
+      const newContext = this.viewManagerEpoch?.manager.getView()?.context?.mediaViewer;
+      const oldContext = this.viewManagerEpoch?.oldView?.context?.mediaViewer;
       if (
-        this.viewManagerEpoch?.manager
-          .getView()
-          ?.context?.mediaViewer?.seek?.getTime() !==
-        this.viewManagerEpoch?.oldView?.context?.mediaViewer?.seek?.getTime()
+        newContext?.seek?.getTime() !== oldContext?.seek?.getTime() ||
+        !!newContext?.scrubbing !== !!oldContext?.scrubbing
       ) {
         void this._seekHandler();
       }
@@ -451,11 +451,19 @@ export class AdvancedCameraCardViewerCarousel extends LitElement {
       return;
     }
 
+    const scrubbing = !!view?.context?.mediaViewer?.scrubbing;
     const seekTimeInMedia = selectedMedia.includesTime(seek);
     this.toggleAttribute('unseekable', !seekTimeInMedia);
-    if (!seekTimeInMedia && !mediaPlayerController.playback?.isPaused()) {
+
+    // While actively scrubbing, playback stays paused so only the nearest
+    // available frame is shown; once scrubbing ends playback buffers/resumes.
+    if ((!seekTimeInMedia || scrubbing) && !mediaPlayerController.playback?.isPaused()) {
       void mediaPlayerController.playback?.pause();
-    } else if (seekTimeInMedia && mediaPlayerController.playback?.isPaused()) {
+    } else if (
+      seekTimeInMedia &&
+      !scrubbing &&
+      mediaPlayerController.playback?.isPaused()
+    ) {
       void mediaPlayerController.playback?.play();
     }
 

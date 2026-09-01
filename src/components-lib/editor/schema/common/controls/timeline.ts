@@ -32,6 +32,10 @@ export const getTimelineCoreSchema = (options?: {
           label: localize('config.common.controls.timeline.pan_modes.pan'),
         },
         {
+          value: 'scrub',
+          label: localize('config.common.controls.timeline.pan_modes.scrub'),
+        },
+        {
           value: 'seek',
           label: localize('config.common.controls.timeline.pan_modes.seek'),
         },

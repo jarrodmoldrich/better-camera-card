@@ -157,6 +157,26 @@ export class TimelineDataSource {
     return new DataSet(groups);
   }
 
+  /**
+   * Determine if a recording (background) block covers the given time,
+   * optionally restricted to a given camera. Used by scrubbing to decide
+   * whether recorded media can be fetched for a target time.
+   */
+  public hasRecordingAt(time: Date, cameraID?: string): boolean {
+    const groupID = cameraID ? this._getGroupIDForCamera(cameraID) : null;
+    const timestamp = time.getTime();
+    return (
+      this._dataset.get({
+        filter: (item) =>
+          item.type === 'background' &&
+          (!groupID || item.group === groupID) &&
+          item.start <= timestamp &&
+          item.end !== undefined &&
+          item.end >= timestamp,
+      }).length > 0
+    );
+  }
+
   public rewriteEvent(id: IdType): void {
     // Hack: For timeline uses of the event dataset clustering may not update
     // unless the dataset changes, artifically update the dataset to ensure the
@@ -214,6 +234,15 @@ export class TimelineDataSource {
       start: window.start,
       end: window.end,
     });
+  }
+
+  /**
+   * Execute a query using this source's runner. Used by scrubbing to fetch
+   * recordings media without changing the view query (which would otherwise
+   * change the timeline shape and force a disruptive rebuild mid-drag).
+   */
+  public async executeQuery(query: UnifiedQuery): Promise<ViewItem[] | null> {
+    return await this._runner.execute(query);
   }
 
   private async _refreshQuery(window: TimelineWindow): Promise<void> {

@@ -10,10 +10,10 @@ it('should contain expected defaults', () => {
   expect(SCRUBBING_PROFILE).toEqual({
     'live.controls.timeline.mode': 'below',
     'live.controls.timeline.style': 'ribbon',
-    'live.controls.timeline.pan_mode': 'seek',
+    'live.controls.timeline.pan_mode': 'scrub',
     'media_viewer.controls.timeline.mode': 'below',
     'media_viewer.controls.timeline.style': 'ribbon',
-    'media_viewer.controls.timeline.pan_mode': 'seek',
+    'media_viewer.controls.timeline.pan_mode': 'scrub',
   });
 });
 

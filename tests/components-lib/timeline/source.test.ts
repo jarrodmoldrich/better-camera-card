@@ -1179,6 +1179,77 @@ describe('TimelineDataSource', () => {
     });
   });
 
+  describe('hasRecordingAt', () => {
+    const refreshWindow: TimelineWindow = {
+      start: new Date('2025-09-21T19:31:06Z'),
+      end: new Date('2025-09-21T19:31:15Z'),
+    };
+
+    // The test camera manager produces a single recording segment covering
+    // 1695307866000 -> 1695307875000 for camera-1.
+    const timeInsideRecording = new Date(1695307870000);
+    const timeOutsideRecording = new Date(1695307880000);
+
+    it('should find a recording covering a time', async () => {
+      const source = createSource(
+        createTestCameraManager(),
+        mock<FoldersManager>(),
+        mock<ConditionStateManagerReadonlyInterface>(),
+        cameraEventsQuery,
+        true,
+      );
+      await source.refresh(refreshWindow);
+
+      expect(source.hasRecordingAt(timeInsideRecording)).toBe(true);
+    });
+
+    it('should not find a recording outside recorded time', async () => {
+      const source = createSource(
+        createTestCameraManager(),
+        mock<FoldersManager>(),
+        mock<ConditionStateManagerReadonlyInterface>(),
+        cameraEventsQuery,
+        true,
+      );
+      await source.refresh(refreshWindow);
+
+      expect(source.hasRecordingAt(timeOutsideRecording)).toBe(false);
+    });
+
+    it('should respect the camera filter', async () => {
+      const source = createSource(
+        createTestCameraManager(),
+        mock<FoldersManager>(),
+        mock<ConditionStateManagerReadonlyInterface>(),
+        cameraEventsQuery,
+        true,
+      );
+      await source.refresh(refreshWindow);
+
+      expect(source.hasRecordingAt(timeInsideRecording, 'camera-1')).toBe(true);
+      expect(source.hasRecordingAt(timeInsideRecording, 'camera-2')).toBe(false);
+    });
+
+    it('should ignore recordings without an end time', async () => {
+      const source = createSource(
+        createTestCameraManager(),
+        mock<FoldersManager>(),
+        mock<ConditionStateManagerReadonlyInterface>(),
+        cameraEventsQuery,
+        true,
+      );
+      source.dataset.add({
+        id: 'recording-no-end',
+        group: 'camera/camera-1',
+        start: timeInsideRecording.getTime() - 1000,
+        content: '',
+        type: 'background',
+      });
+
+      expect(source.hasRecordingAt(timeInsideRecording)).toBe(false);
+    });
+  });
+
   describe('hasClip/hasSnapshot in refresh', () => {
     beforeAll(() => {
       vi.useFakeTimers();

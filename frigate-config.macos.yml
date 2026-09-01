@@ -1,0 +1,48 @@
+---
+# Lightweight Frigate config for macOS dev (overrides the submodule's config).
+# Differences from upstream dev config:
+# - Single CPU detector (the stock config's two detectors peg the Docker VM).
+# - Low detect resolution/fps to keep CPU down.
+# - Recording enabled so the card's seek/recordings behaviour can be tested.
+detectors:
+  cpu1:
+    type: cpu
+mqtt:
+  host: mqtt
+go2rtc:
+  streams:
+    big_buck_bunny:
+      # Synthetic offline test stream (upstream's blender.org download URL 404s).
+      # testsrc has a built-in running clock, making seek behaviour visually
+      # verifiable. (Avoid drawtext %{...} — Frigate treats braces as substitutions.)
+      # yamllint disable-line rule:line-length
+      - exec:/usr/lib/ffmpeg/7.0/bin/ffmpeg -re -f lavfi -i testsrc=size=640x360:rate=15 -f lavfi -i sine=frequency=440 -c:v libx264 -preset ultrafast -tune zerolatency -g 30 -pix_fmt yuv420p -c:a aac -rtsp_transport tcp -f rtsp {{output}}
+cameras:
+  big_buck_bunny:
+    ffmpeg:
+      inputs:
+        - path: rtsp://127.0.0.1:8554/big_buck_bunny
+          input_args: preset-rtsp-restream-low-latency
+          roles:
+            - detect
+            - record
+            - audio
+      output_args:
+        record: preset-record-generic-audio-copy
+    detect:
+      width: 640
+      height: 360
+      fps: 2
+    record:
+      enabled: true
+      continuous:
+        days: 1
+      alerts:
+        retain:
+          days: 1
+      detections:
+        retain:
+          days: 1
+    objects:
+      track:
+        - cat

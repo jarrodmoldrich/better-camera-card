@@ -160,7 +160,13 @@ export class AdvancedCameraCardViews extends LitElement {
     const miniTimelineConfig = view?.is('live')
       ? this.config.live.controls.timeline
       : view?.isViewerView()
-        ? this.config.media_viewer.controls.timeline
+        ? this.config.media_viewer.controls.timeline.mode !== 'none'
+          ? this.config.media_viewer.controls.timeline
+          : // Inherit the live timeline config so that timeline-driven
+            // scrubbing/playback keeps a single card state: the timeline stays
+            // where it is when the media pane switches between live and
+            // playback.
+            this.config.live.controls.timeline
         : undefined;
 
     const cameraConfig = view?.camera

@@ -318,6 +318,7 @@
           "pan_mode": "Default pan mode",
           "pan_modes": {
             "pan": "Pan",
+            "scrub": "Drag scrubs through time, returning to live at the present",
             "seek": "Pan seeks across all media",
             "seek-in-camera": "Pan seeks within selected camera only",
             "seek-in-media": "Pan seeks within selected media item only"

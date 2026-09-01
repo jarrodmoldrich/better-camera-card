@@ -183,19 +183,23 @@ export class AdvancedCameraCardTimelineCore extends LitElement {
     const panTitle =
       panMode === 'pan'
         ? localize('config.common.controls.timeline.pan_modes.pan')
-        : panMode === 'seek'
-          ? localize('config.common.controls.timeline.pan_modes.seek')
-          : panMode === 'seek-in-media'
-            ? localize('config.common.controls.timeline.pan_modes.seek-in-media')
-            : localize('config.common.controls.timeline.pan_modes.seek-in-camera');
+        : panMode === 'scrub'
+          ? localize('config.common.controls.timeline.pan_modes.scrub')
+          : panMode === 'seek'
+            ? localize('config.common.controls.timeline.pan_modes.seek')
+            : panMode === 'seek-in-media'
+              ? localize('config.common.controls.timeline.pan_modes.seek-in-media')
+              : localize('config.common.controls.timeline.pan_modes.seek-in-camera');
     const panIcon =
       panMode === 'pan'
         ? 'mdi:pan-horizontal'
-        : panMode === 'seek'
-          ? 'mdi:filmstrip-box-multiple'
-          : panMode === 'seek-in-media'
-            ? 'mdi:play-box-lock'
-            : 'mdi:camera-lock';
+        : panMode === 'scrub'
+          ? 'mdi:gesture-swipe-horizontal'
+          : panMode === 'seek'
+            ? 'mdi:filmstrip-box-multiple'
+            : panMode === 'seek-in-media'
+              ? 'mdi:play-box-lock'
+              : 'mdi:camera-lock';
 
     return html` <div
       @advanced-camera-card:timeline:thumbnail-data-request=${this._controller
