@@ -30,11 +30,13 @@ import '../../patches/ha-hls-player.js';
 import viewerCarouselStyle from '../../scss/viewer-carousel.scss?inline';
 import { stopEventFromActivatingCardWideActions } from '../../utils/action.js';
 import { contentsChanged } from '../../utils/basic.js';
+import { Generation } from '../../utils/concurrency/generation.js';
 import type { CarouselSelected } from '../../utils/embla/carousel-controller.js';
 import { getTextDirection } from '../../utils/text-direction.js';
 import { ViewItemClassifier } from '../../view/item-classifier.js';
 import type { ViewMedia } from '../../view/item.js';
 import { getMediaSeekTarget } from '../../view/media-seek-target.js';
+import type { View } from '../../view/view.js';
 
 import '../carousel';
 import '../next-prev-control.js';
@@ -97,9 +99,14 @@ export class AdvancedCameraCardViewerCarousel extends LitElement {
   private _selected: number | null = null;
 
   private _media: ViewMedia[] | null = null;
+  // Lit may coalesce multiple view changes. Compare against what the player
+  // actually saw, not necessarily the immediately preceding manager epoch.
+  private _renderedView: View | null = null;
   private _mediaActionsController = new MediaActionsController();
   private _mediaHeightController = new MediaHeightController(this, '.embla__slide');
   private _refCarousel: Ref<HTMLElement> = createRef();
+  private _seekGeneration = new Generation();
+  private _playableSeekGeneration: number | null = null;
 
   private _mediaLoadedInfoSinkController = new MediaLoadedInfoSinkController(this, {
     getTargetID: () =>
@@ -122,6 +129,7 @@ export class AdvancedCameraCardViewerCarousel extends LitElement {
   }
 
   public disconnectedCallback(): void {
+    this._seekGeneration.invalidate();
     this._mediaActionsController.destroy();
     this._mediaHeightController.destroy();
     super.disconnectedCallback();
@@ -231,6 +239,16 @@ export class AdvancedCameraCardViewerCarousel extends LitElement {
     if (changedProps.has('viewerConfig')) {
       this._mediaActionsController.setOptions({
         playerSelector: ADVANCED_CAMERA_CARD_VIEWER_PROVIDER,
+        // Selection, visibility and media load can all request autoplay. A
+        // scrub preview or an outstanding timeline seek owns playback first.
+        canAutoPlay: () => {
+          const context = this.viewManagerEpoch?.manager.getView()?.context?.mediaViewer;
+          return (
+            !context?.scrubbing &&
+            (!context?.seek ||
+              this._playableSeekGeneration === this._seekGeneration.current())
+          );
+        },
         ...(this.viewerConfig?.auto_play && {
           autoPlayConditions: this.viewerConfig.auto_play,
         }),
@@ -253,7 +271,7 @@ export class AdvancedCameraCardViewerCarousel extends LitElement {
         this.toggleAttribute('unseekable', false);
       }
 
-      const oldView = this.viewManagerEpoch?.oldView;
+      const oldView = this._renderedView;
       const oldItems =
         oldView?.queryResults?.getResults(this.viewFilterCameraID) ?? null;
       const newItems =
@@ -353,6 +371,7 @@ export class AdvancedCameraCardViewerCarousel extends LitElement {
         ${ref(this._refCarousel)}
         .dragEnabled=${this.viewerConfig?.draggable ?? true}
         .selected=${this._selected}
+        .followSelectionOnSlidesChange=${!!view?.context?.mediaViewer?.seek}
         .wheelScrolling=${this.viewerConfig?.controls.wheel}
         transitionEffect=${this._getTransitionEffect()}
         @advanced-camera-card:carousel:select=${(ev: CustomEvent<CarouselSelected>) => {
@@ -399,8 +418,10 @@ export class AdvancedCameraCardViewerCarousel extends LitElement {
       // Seek into the video if the seek time or scrubbing state has changed
       // (this is also called on media load, since the media may or may not
       // have been loaded at this point).
-      const newContext = this.viewManagerEpoch?.manager.getView()?.context?.mediaViewer;
-      const oldContext = this.viewManagerEpoch?.oldView?.context?.mediaViewer;
+      const view = this.viewManagerEpoch?.manager.getView() ?? null;
+      const newContext = view?.context?.mediaViewer;
+      const oldContext = this._renderedView?.context?.mediaViewer;
+      this._renderedView = view;
       if (
         newContext?.seek?.getTime() !== oldContext?.seek?.getTime() ||
         !!newContext?.scrubbing !== !!oldContext?.scrubbing
@@ -426,10 +447,8 @@ export class AdvancedCameraCardViewerCarousel extends LitElement {
     }
   }
 
-  /**
-   * Fire a media show event when a slide is selected.
-   */
   private async _seekHandler(): Promise<void> {
+    const generation = this._seekGeneration.next();
     const mediaPlayerController =
       this._mediaLoadedInfoSinkController.get()?.mediaPlayerController ?? null;
     if (
@@ -456,19 +475,33 @@ export class AdvancedCameraCardViewerCarousel extends LitElement {
     const shouldPlay = seek.inMedia && !view?.context?.mediaViewer?.scrubbing;
     if (!shouldPlay && !mediaPlayerController.playback?.isPaused()) {
       void mediaPlayerController.playback?.pause();
-    } else if (shouldPlay && mediaPlayerController.playback?.isPaused()) {
-      void mediaPlayerController.playback?.play();
     }
 
     if (!seek.inMedia) {
       return;
     }
 
-    const seekTime =
-      (await this.cameraManager?.getMediaSeekTime(selectedMedia, seek.time)) ?? null;
+    let seekTime: number | null = null;
+    try {
+      seekTime =
+        (await this.cameraManager?.getMediaSeekTime(selectedMedia, seek.time)) ?? null;
+    } catch {
+      // If the segment lookup fails, retain the current frame/position rather
+      // than leaving a released scrub paused on a failed request.
+    }
+
+    if (!this._seekGeneration.isCurrent(generation)) {
+      return;
+    }
 
     if (seekTime !== null) {
-      void mediaPlayerController.seek?.(seekTime);
+      await mediaPlayerController.seek?.(seekTime);
+    }
+    if (this._seekGeneration.isCurrent(generation) && shouldPlay) {
+      this._playableSeekGeneration = generation;
+      if (mediaPlayerController.playback?.isPaused()) {
+        await mediaPlayerController.playback.play();
+      }
     }
   }
 

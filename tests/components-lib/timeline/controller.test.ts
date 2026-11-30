@@ -1,7 +1,7 @@
 import { add } from 'date-fns';
 import { LitElement } from 'lit';
 import type { TimelineEventPropertiesResult, TimelineWindow } from 'vis-timeline';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mock } from 'vitest-mock-extended';
 
 import type { FoldersManager } from '../../../src/card-controller/folders/manager';
@@ -10,7 +10,10 @@ import type {
   ViewManagerInterface,
 } from '../../../src/card-controller/view/types';
 import { TimelineController } from '../../../src/components-lib/timeline/controller';
-import type { AdvancedCameraCardTimelineItem } from '../../../src/components-lib/timeline/source';
+import {
+  TimelineDataSource,
+  type AdvancedCameraCardTimelineItem,
+} from '../../../src/components-lib/timeline/source';
 import type {
   ExtendedTimeline,
   TimelineRangeChange,
@@ -65,6 +68,7 @@ interface TestHarness {
   controller: TimelineController;
   timeline: ExtendedTimeline;
   manager: ViewManagerInterface;
+  element: HTMLElement;
   trigger: (event: string, ...args: unknown[]) => void;
 }
 
@@ -115,7 +119,8 @@ const createHarness = async (options?: {
     mini: options?.mini ?? true,
     query,
   });
-  controller.setTimelineElement(document.createElement('div'));
+  const element = document.createElement('div');
+  controller.setTimelineElement(element);
 
   const manager = mock<ViewManagerInterface>();
   manager.getView.mockReturnValue(
@@ -129,12 +134,29 @@ const createHarness = async (options?: {
       }),
     }),
   );
+  manager.setViewByParameters.mockImplementation((options) => {
+    const params = options?.params;
+    assert(params?.view !== 'auto');
+    const updated = manager.getView()?.evolve({ ...params, view: params?.view });
+    if (updated) {
+      options?.modifiers?.forEach((modifier) => modifier.modify(updated));
+      manager.getView.mockReturnValue(updated);
+    }
+  });
+  manager.setViewWithMergedContext.mockImplementation((context) => {
+    const updated = manager.getView()?.clone().mergeInContext(context);
+    if (updated) {
+      manager.getView.mockReturnValue(updated);
+    }
+  });
   await controller.setView(mock<ViewManagerEpoch>({ manager: manager }));
+  controllers.push(controller);
 
   return {
     controller: controller,
     timeline: timeline,
     manager: manager,
+    element,
     trigger: (event: string, ...args: unknown[]): void => {
       handlers.get(event)?.(...args);
     },
@@ -163,11 +185,20 @@ const createReviewMedia = (options?: {
     endTime: options?.endTime ?? add(WINDOW.start, { minutes: 31 }),
   });
 
+const controllers: TimelineController[] = [];
+
+// jsdom does not implement native PointerEvent.
+const pointerEvent = (type: string, id = 1): Event =>
+  Object.assign(new MouseEvent(type, { bubbles: true }), {
+    pointerId: id,
+    isPrimary: true,
+  });
+
 const dragTimeline = (harness: TestHarness, pointerTime: Date): void => {
-  harness.trigger(
-    'mouseDown',
+  vi.mocked(harness.timeline.getEventProperties).mockReturnValue(
     mock<TimelineEventPropertiesResult>({ time: pointerTime }),
   );
+  harness.element.dispatchEvent(pointerEvent('pointerdown'));
 
   const rangeChange: TimelineRangeChange = {
     start: WINDOW.start,
@@ -182,6 +213,10 @@ const dragTimeline = (harness: TestHarness, pointerTime: Date): void => {
 describe('TimelineController', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+  afterEach(() => {
+    controllers.splice(0).forEach((controller) => controller.destroyTimeline());
+    vi.restoreAllMocks();
   });
 
   it('should render the item severity as a data attribute', async () => {
@@ -304,6 +339,7 @@ describe('TimelineController', () => {
 
     it.each([
       ['pan' as const, false],
+      ['scrub' as const, true],
       ['seek' as const, true],
       ['seek-in-camera' as const, true],
       ['seek-in-media' as const, true],
@@ -347,8 +383,132 @@ describe('TimelineController', () => {
       dragTimeline(harness, POINTER_TIME);
       expect(harness.timeline.addCustomTime).toHaveBeenCalled();
 
-      harness.trigger('mouseUp');
+      window.dispatchEvent(pointerEvent('pointerup'));
       expect(harness.timeline.removeCustomTime).toHaveBeenCalledWith('target_bar');
+    });
+  });
+
+  describe('scrubbing', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.setSystemTime(add(WINDOW.end, { hours: 2 }));
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+    const time = add(WINDOW.start, { minutes: 30 });
+    const recording = new TestViewMedia({
+      mediaType: ViewMediaType.Recording,
+      cameraID: CAMERA_ID,
+      id: 'recording',
+      startTime: WINDOW.start,
+      endTime: WINDOW.end,
+    });
+
+    it('commits the final unthrottled position only when the initiating pointer is released', async () => {
+      const harness = await createHarness({ panMode: 'scrub', media: [recording] });
+      dragTimeline(harness, time);
+      const after = add(time, { seconds: 5 });
+      harness.trigger('rangechange', {
+        start: add(WINDOW.start, { seconds: 5 }),
+        end: add(WINDOW.end, { seconds: 5 }),
+        event: new Event('pointermove'),
+        byUser: true,
+      });
+      window.dispatchEvent(pointerEvent('pointerup', 2));
+      expect(harness.manager.getView()?.context?.mediaViewer).toMatchObject({
+        seek: time,
+        scrubbing: true,
+      });
+      window.dispatchEvent(pointerEvent('pointerup'));
+      vi.advanceTimersByTime(200);
+      expect(harness.manager.getView()?.context?.mediaViewer).toMatchObject({
+        seek: after,
+        scrubbing: false,
+      });
+    });
+
+    it('keeps events and the original query when a recording arrives after release', async () => {
+      const event = createEventMedia();
+      const harness = await createHarness({ panMode: 'scrub', media: [event] });
+      const query = harness.manager.getView()?.query;
+      const target = add(WINDOW.start, { minutes: 5 });
+      vi.spyOn(TimelineDataSource.prototype, 'getRecordingCameraIDsAt').mockReturnValue(
+        new Set([CAMERA_ID]),
+      );
+      let finish = (): void => {};
+      const pending = new Promise<TestViewMedia[]>((resolve) => {
+        finish = () => resolve([recording]);
+      });
+      vi.spyOn(TimelineDataSource.prototype, 'getRecordings').mockReturnValue(pending);
+      dragTimeline(harness, target);
+      window.dispatchEvent(pointerEvent('pointercancel'));
+      finish();
+      await vi.waitFor(() => {
+        expect(harness.manager.getView()?.context?.mediaViewer).toMatchObject({
+          seek: target,
+          scrubbing: false,
+        });
+      });
+      expect(harness.manager.getView()?.query).toEqual(query);
+      expect(harness.manager.getView()?.queryResults?.getSelectedResult()).toBe(
+        recording,
+      );
+      expect(harness.manager.getView()?.queryResults?.getResults()).toContain(event);
+      expect(
+        harness.manager.setViewByParametersWithExistingQuery,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('holds the previous media during a recording lookup and releases it if the result is empty', async () => {
+      const event = createEventMedia();
+      const harness = await createHarness({ panMode: 'scrub', media: [event] });
+      harness.manager.setViewByParameters({ params: { view: 'media' } });
+      vi.spyOn(TimelineDataSource.prototype, 'getRecordingCameraIDsAt').mockReturnValue(
+        new Set([CAMERA_ID]),
+      );
+      let finish = (): void => {};
+      vi.spyOn(TimelineDataSource.prototype, 'getRecordings').mockReturnValue(
+        new Promise((resolve) => {
+          finish = () => resolve([]);
+        }),
+      );
+      dragTimeline(harness, WINDOW.start);
+      expect(harness.manager.getView()?.context?.mediaViewer?.scrubbing).toBe(true);
+      window.dispatchEvent(pointerEvent('pointerup'));
+      finish();
+      await vi.waitFor(() => {
+        expect(harness.manager.getView()?.context?.mediaViewer?.scrubbing).toBe(false);
+      });
+      expect(harness.manager.getView()?.queryResults?.getSelectedResult()).toBe(event);
+    });
+
+    it('does not replace live with an obsolete recording response', async () => {
+      const harness = await createHarness({ panMode: 'scrub' });
+      vi.spyOn(TimelineDataSource.prototype, 'getRecordingCameraIDsAt').mockReturnValue(
+        new Set([CAMERA_ID]),
+      );
+      let finish = (): void => {};
+      vi.spyOn(TimelineDataSource.prototype, 'getRecordings').mockReturnValue(
+        new Promise((resolve) => {
+          finish = () => resolve([recording]);
+        }),
+      );
+      dragTimeline(harness, time);
+      harness.trigger('rangechange', {
+        start: add(WINDOW.start, { days: 1 }),
+        end: add(WINDOW.end, { days: 1 }),
+        byUser: true,
+        event: new Event('pointermove'),
+      });
+      window.dispatchEvent(pointerEvent('pointerup'));
+      finish();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(harness.manager.getView()?.view).toBe('live');
+      expect(harness.manager.getView()?.context?.mediaViewer).toEqual({
+        scrubbing: false,
+      });
+      expect(harness.manager.setViewByParameters).toHaveBeenCalledTimes(1);
     });
   });
 

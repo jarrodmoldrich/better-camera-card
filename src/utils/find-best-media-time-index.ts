@@ -1,4 +1,4 @@
-import type { ViewItem } from '../view/item';
+import type { ViewItem, ViewMedia } from '../view/item';
 import { ViewItemClassifier } from '../view/item-classifier';
 
 /**
@@ -12,6 +12,7 @@ export const findBestMediaTimeIndex = (
   mediaArray: ViewItem[],
   targetTime: Date,
   favorCameraID?: string | null,
+  eligible?: (media: ViewMedia) => boolean,
 ): number | null => {
   let bestMatch:
     | {
@@ -28,7 +29,12 @@ export const findBestMediaTimeIndex = (
     const start = media.getStartTime();
     const end = media.getUsableEndTime();
 
-    if (media.includesTime(targetTime) && start && end) {
+    if (
+      media.includesTime(targetTime) &&
+      start &&
+      end &&
+      (!eligible || eligible(media))
+    ) {
       const duration = end.getTime() - start.getTime();
 
       if (

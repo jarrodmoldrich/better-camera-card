@@ -27,10 +27,11 @@ import {
 
 // Titles the pan control carries (in the order clicking cycles through them).
 const PAN_MODE_TITLES = [
-  'Pan',
+  'Drag scrubs through time, returning to live at the present',
   'Pan seeks across all media',
   'Pan seeks within selected media item only',
   'Pan seeks within selected camera only',
+  'Pan',
 ];
 
 // The date picker renders an icon of its own, but inside its own shadow root,

@@ -34,3 +34,18 @@ done > /tmp/frames.mjpeg
 ~/.cache/ms-playwright/ffmpeg-*/ffmpeg-linux -f image2pipe -vcodec mjpeg -r 10 \
   -i /tmp/frames.mjpeg -c:v libvpx -b:v 50k tests/browser/fixtures/clip.webm
 ```
+
+## `recording.mp4`
+
+Two minutes of color bars with a moving white marker (H.264 baseline, 96×54, 2 fps).
+The mini-timeline fixture plays this file through the real viewer; it looks
+different from the solid red live image, and its movement shows pause and resume.
+Regenerate from the repository root with FFmpeg:
+
+```sh
+ffmpeg -f lavfi -i 'smptebars=size=96x54:rate=2' \
+  -f lavfi -i 'color=white:size=6x6:rate=2' \
+  -filter_complex 'overlay=x=mod(t*4\,90):y=46' \
+  -t 120 -an -c:v libx264 -profile:v baseline -pix_fmt yuv420p -g 8 \
+  -movflags +faststart tests/browser/fixtures/recording.mp4
+```

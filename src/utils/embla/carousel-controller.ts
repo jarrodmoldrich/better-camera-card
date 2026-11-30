@@ -24,6 +24,7 @@ export class CarouselController {
   private _root: HTMLElement;
   private _direction: CarouselDirection;
   private _startIndex: number;
+  private _getIndexAfterSlidesChange?: () => number | null;
   private _transitionEffect: TransitionEffect;
   private _loop: boolean;
 
@@ -52,6 +53,7 @@ export class CarouselController {
       direction?: CarouselDirection;
       transitionEffect?: TransitionEffect;
       startIndex?: number;
+      getIndexAfterSlidesChange?: () => number | null;
       loop?: boolean;
       dragEnabled?: boolean;
       dragFree?: boolean;
@@ -65,6 +67,7 @@ export class CarouselController {
     this._direction = options?.direction ?? 'horizontal';
     this._transitionEffect = options?.transitionEffect ?? 'slide';
     this._startIndex = options?.startIndex ?? 0;
+    this._getIndexAfterSlidesChange = options?.getIndexAfterSlidesChange;
     this._dragFree = options?.dragFree ?? false;
     this._loop = options?.loop ?? false;
     this._draggable = options?.dragEnabled ?? true;
@@ -120,7 +123,8 @@ export class CarouselController {
     const slides = getChildrenFromElement(this._parent);
     const slidesChanged = !isEqual(this._carousel.slideNodes(), slides);
     if (slidesChanged) {
-      this._carousel.reInit({ slides });
+      const startIndex = this._getIndexAfterSlidesChange?.() ?? null;
+      this._carousel.reInit({ slides, ...(startIndex !== null && { startIndex }) });
     }
   };
 

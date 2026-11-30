@@ -9,7 +9,9 @@ import type {
   EventSummary,
   FrigateEvent,
   FrigateReview,
+  RecordingSummary,
 } from '../../src/camera-manager/frigate/types';
+import type { RecordingSegment } from '../../src/camera-manager/types';
 import type { PartialAdvancedCameraCardConfig } from '../../src/config/types';
 import type { ResolvedMedia } from '../../src/ha/types';
 import { createFrigateEvent, createFrigateReview } from '../test-utils';
@@ -125,6 +127,13 @@ export const mountCardWithFrigate = async (
 // media-source://frigate/<client>/event/<clips|snapshots>/<camera>/<id>
 const EVENT_CONTENT_ID =
   /^media-source:\/\/frigate\/(?<clientID>[^/]+)\/event\/(?<mediaType>[^/]+)\/(?<camera>[^/]+)\/(?<eventID>[^/]+)$/;
+
+interface RecordingHour {
+  camera: string;
+  start: Date;
+  segment: RecordingSegment;
+  url: string;
+}
 
 // An event's or a review's thumbnail, as `getEventThumbnailURL` and
 // `getReviewThumbnailURL` ask for them:
@@ -292,6 +301,7 @@ const matchesReviewQuery = (review: FrigateReview, query: ReviewQuery): boolean 
 export class FakeFrigate {
   private _events: FrigateEvent[] = [];
   private _reviews: FrigateReview[] = [];
+  private _recordings = new Map<string, RecordingHour>();
   private _mediaURLs = new Map<string, string>();
   private _thumbnailFailureStatus: number | null = null;
 
@@ -319,15 +329,39 @@ export class FakeFrigate {
       this._answerAsFrigate(['timezone'], () => this._summariseEvents()),
     );
 
-    // This Frigate keeps no recordings and cannot be given any. The media filter
-    // and the viewer's seek still ask, and an unanswered request is an error.
     hass.registerCommand(
       'frigate/recordings/summary',
-      this._answerAsFrigate(['camera', 'timezone'], () => []),
+      this._answerAsFrigate(['camera', 'timezone'], (message) => {
+        const summary: RecordingSummary = [];
+        for (const { start, segment } of this._getRecordings(message)) {
+          const day = start.toISOString().slice(0, 10);
+          let entry = summary.find((entry) => entry.day === day);
+          if (!entry) {
+            entry = { day, hours: [], events: 0 };
+            summary.push(entry);
+          }
+          entry.hours.push({
+            hour: start.getUTCHours(),
+            duration: segment.end_time - segment.start_time,
+            events: 0,
+          });
+        }
+        return summary;
+      }),
     );
     hass.registerCommand(
       'frigate/recordings/get',
-      this._answerAsFrigate(['after', 'before', 'camera'], () => []),
+      this._answerAsFrigate(['after', 'before', 'camera'], (message) => {
+        const after = readParameter(message, 'after', isNumber, 'a number');
+        const before = readParameter(message, 'before', isNumber, 'a number');
+        return this._getRecordings(message)
+          .map(({ segment }) => segment)
+          .filter(
+            (segment) =>
+              segment.end_time >= (after ?? -Infinity) &&
+              segment.start_time <= (before ?? Infinity),
+          );
+      }),
     );
 
     hass.registerCommand(
@@ -369,6 +403,39 @@ export class FakeFrigate {
     hass.registerMediaSource(EVENT_CONTENT_ID, (contentID) =>
       this._resolveMedia(contentID),
     );
+    hass.registerMediaSource(/^media-source:\/\/frigate\/[^/]+\/recordings\//, (id) => {
+      const recording = this._recordings.get(id);
+      if (!recording) {
+        throw new Error(`FakeFrigate has no such recording: ${id}`);
+      }
+      return { url: recording.url, mime_type: 'video/mp4' };
+    });
+  }
+
+  // One continuous video per populated hour, with gaps before and after it.
+  public setRecording(
+    camera: string,
+    start: Date,
+    durationSeconds: number,
+    url: string,
+  ): void {
+    const startTime = start.getTime() / 1000;
+    const endTime = startTime + durationSeconds;
+    if (Math.floor(startTime / 3600) !== Math.floor((endTime - 0.001) / 3600)) {
+      throw new Error('FakeFrigate needs a separate video for each recording hour');
+    }
+    const [day, time] = start.toISOString().split('T');
+    const id = `media-source://frigate/${FRIGATE_CLIENT_ID}/recordings/${camera}/${day}/${time.slice(0, 2)}`;
+    this._recordings.set(id, {
+      camera,
+      start,
+      segment: {
+        id: `${camera}-${startTime}`,
+        start_time: startTime,
+        end_time: endTime,
+      },
+      url,
+    });
   }
 
   /**
@@ -426,6 +493,11 @@ export class FakeFrigate {
 
   private _getMediaKey(eventID: string, mediaType: FrigateMediaType): string {
     return `${eventID}/${mediaType}`;
+  }
+
+  private _getRecordings(message: MessageBase): RecordingHour[] {
+    const camera = readParameter(message, 'camera', isString, 'a string');
+    return [...this._recordings.values()].filter((entry) => entry.camera === camera);
   }
 
   private _getEvent(eventID: string): FrigateEvent | null {

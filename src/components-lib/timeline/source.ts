@@ -79,6 +79,7 @@ export class TimelineDataSource {
 
   private _builder: UnifiedQueryBuilder;
   private _runner: UnifiedQueryRunner;
+  private _pendingQueries = new Map<UnifiedQuery, Promise<ViewItem[]>>();
 
   private _dataset: DataSet<AdvancedCameraCardTimelineItem> = new DataSet();
   private _groups: DataSet<AdvancedCameraCardGroup>;
@@ -169,23 +170,23 @@ export class TimelineDataSource {
     return new DataSet(groups);
   }
 
-  /**
-   * Determine if a recording (background) block covers the given time,
-   * optionally restricted to a given camera. Used by scrubbing to decide
-   * whether recorded media can be fetched for a target time.
-   */
-  public hasRecordingAt(time: Date, cameraID?: string): boolean {
-    const groupID = cameraID ? this._getGroupIDForCamera(cameraID) : null;
+  public getRecordingCameraIDsAt(time: Date): Set<string> {
     const timestamp = time.getTime();
-    return (
-      this._dataset.get({
-        filter: (item) =>
-          item.type === 'background' &&
-          (!groupID || item.group === groupID) &&
-          item.start <= timestamp &&
-          item.end !== undefined &&
-          item.end >= timestamp,
-      }).length > 0
+    const groups = new Set(
+      this._dataset
+        .get({
+          filter: (item) =>
+            item.type === 'background' &&
+            item.start <= timestamp &&
+            item.end !== undefined &&
+            item.end >= timestamp,
+        })
+        .map((item) => item.group),
+    );
+    return new Set(
+      [...this._shape.getAllCameraIDs()].filter((id) =>
+        groups.has(this._getGroupIDForCamera(id)),
+      ),
     );
   }
 
@@ -248,13 +249,28 @@ export class TimelineDataSource {
     });
   }
 
-  /**
-   * Execute a query using this source's runner. Used by scrubbing to fetch
-   * recordings media without changing the view query (which would otherwise
-   * change the timeline shape and force a disruptive rebuild mid-drag).
-   */
-  public async executeQuery(query: UnifiedQuery): Promise<ViewItem[] | null> {
-    return await this._runner.execute(query);
+  public async getRecordings(window: TimelineWindow): Promise<ViewItem[]> {
+    const query = this.buildRecordingsWindowedQuery(
+      convertRangeToCacheFriendlyTimes(window),
+    );
+    if (!query) {
+      return [];
+    }
+
+    // Drag updates (including release) can request the same window before the
+    // camera manager has cached the result of the first request.
+    for (const [pending, results] of this._pendingQueries) {
+      if (pending.isEqual(query)) {
+        return results;
+      }
+    }
+    const results = this._runner.execute(query);
+    this._pendingQueries.set(query, results);
+    try {
+      return await results;
+    } finally {
+      this._pendingQueries.delete(query);
+    }
   }
 
   private async _refreshQuery(window: TimelineWindow): Promise<void> {

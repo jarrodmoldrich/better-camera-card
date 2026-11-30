@@ -34,6 +34,31 @@ This writes to `dist/` just like a normal build so that Home Assistant reading
 the card from a path on disk picks each rebuild up. To have Home Assistant read
 from a URL instead, use `yarn preview` which serves `dist/` on port 10001.
 
+## Try mini-timeline scrubbing locally
+
+To open the real card with a fake Home Assistant/Frigate camera, run this after
+`yarn install`. No card build, Docker, credentials, or running Home Assistant are needed:
+
+```sh
+SCRUB_PREVIEW=1 yarn test:browser
+```
+
+Open the loopback URL printed in your terminal in a browser (including an
+editor browser). Drag the blue recording band right and hold: the red
+live image switches to paused color bars. Keep dragging, then release to see the
+white marker move. Drag left past the present to return live, or click the band
+to play from that time. The fixture holds “now” at the end of its two-minute
+recording, so you can still drag back to live after leaving the tab idle.
+Video plays in real time. Click **Finish preview**
+or press Ctrl-C in the terminal to stop.
+
+To replay the automated mouse, click and Chromium touch gestures instead
+(use `yarn playwright install chromium` first if Chromium isn't cached):
+
+```sh
+VITEST_BROWSER=chromium yarn test:browser tests/components/timeline-scrubbing.browser.test.ts
+```
+
 ## Releasing
 
 ### Release Philosophy

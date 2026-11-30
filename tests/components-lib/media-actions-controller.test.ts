@@ -174,6 +174,12 @@ describe('MediaActionsController', () => {
     it.each([
       ['should play', { autoPlayConditions: ['selected' as const] }, 'play', true],
       ['should not play', { autoPlayConditions: [] }, 'play', false],
+      [
+        'should not play while the viewer is waiting for its seek',
+        { autoPlayConditions: ['selected' as const], canAutoPlay: () => false },
+        'play',
+        false,
+      ],
       ['should unmute', { autoUnmuteConditions: ['selected' as const] }, 'unmute', true],
       ['should not unmute', { autoUnmuteConditions: [] }, 'unmute', false],
     ])(

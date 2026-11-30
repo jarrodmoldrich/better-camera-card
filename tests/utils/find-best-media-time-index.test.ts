@@ -60,6 +60,22 @@ describe('findBestMediaTimeIndex', () => {
     expect(index).toBe(1);
   });
 
+  it('should skip the favored camera when only another camera has footage at the target', () => {
+    const startTime = new Date('2024-01-01T10:00:00');
+    const endTime = new Date('2024-01-01T11:00:00');
+    const cameras = ['front', 'back'].map(
+      (cameraID) => new TestViewMedia({ cameraID, startTime, endTime }),
+    );
+    expect(
+      findBestMediaTimeIndex(
+        cameras,
+        startTime,
+        'front',
+        (media) => media.getCameraID() === 'back',
+      ),
+    ).toBe(1);
+  });
+
   it('should handle multiple matches from non-favored cameras', () => {
     const media1 = new TestViewMedia({
       cameraID: 'camera1',

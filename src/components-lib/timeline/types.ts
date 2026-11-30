@@ -36,6 +36,7 @@ export type TimelineItemClickAction = 'play' | 'select';
 
 interface TimelineViewContext {
   window?: TimelineWindow;
+  scrubOrigin?: 'live' | 'media_viewer';
 }
 
 declare module 'view' {

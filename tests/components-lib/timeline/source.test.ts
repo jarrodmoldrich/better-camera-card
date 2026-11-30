@@ -1178,7 +1178,56 @@ describe('TimelineDataSource', () => {
     });
   });
 
-  describe('hasRecordingAt', () => {
+  describe('fetching recordings for a scrub', () => {
+    it('coalesces overlapping requests for the same cache window but not different windows', async () => {
+      const cameraManager = createTestCameraManager();
+      const source = createSource(
+        cameraManager,
+        mock<FoldersManager>(),
+        mock<ConditionStateManagerReadonlyInterface>(),
+        cameraEventsQuery,
+      );
+      const next = { start: add(start, { days: 1 }), end: add(end, { days: 1 }) };
+      expect(
+        await Promise.all([
+          source.getRecordings({ start, end }),
+          source.getRecordings({ start, end: add(end, { seconds: 1 }) }),
+          source.getRecordings(next),
+        ]),
+      ).toEqual([[testCameraMedia], [testCameraMedia], [testCameraMedia]]);
+      expect(cameraManager.executeMediaQueries).toHaveBeenCalledTimes(2);
+      expect(source.shape).toBe(cameraEventsQuery);
+    });
+
+    it('allows a failed recordings request to be retried', async () => {
+      const cameraManager = createTestCameraManager();
+      const source = createSource(
+        cameraManager,
+        mock<FoldersManager>(),
+        mock<ConditionStateManagerReadonlyInterface>(),
+        cameraEventsQuery,
+      );
+      vi.mocked(cameraManager.executeMediaQueries).mockRejectedValueOnce(
+        new Error('unavailable'),
+      );
+      await expect(source.getRecordings({ start, end })).rejects.toThrow('unavailable');
+      expect(await source.getRecordings({ start, end })).toEqual([testCameraMedia]);
+    });
+
+    it('does not request recordings for a timeline without cameras', async () => {
+      const cameraManager = createTestCameraManager();
+      const source = createSource(
+        cameraManager,
+        mock<FoldersManager>(),
+        mock<ConditionStateManagerReadonlyInterface>(),
+        folderQuery,
+      );
+      expect(await source.getRecordings({ start, end })).toEqual([]);
+      expect(cameraManager.executeMediaQueries).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('getRecordingCameraIDsAt', () => {
     const refreshWindow: TimelineWindow = {
       start: new Date('2025-09-21T19:31:06Z'),
       end: new Date('2025-09-21T19:31:15Z'),
@@ -1199,7 +1248,9 @@ describe('TimelineDataSource', () => {
       );
       await source.refresh(refreshWindow);
 
-      expect(source.hasRecordingAt(timeInsideRecording)).toBe(true);
+      expect(source.getRecordingCameraIDsAt(timeInsideRecording)).toEqual(
+        new Set([CAMERA_ID]),
+      );
     });
 
     it('should not find a recording outside recorded time', async () => {
@@ -1212,10 +1263,10 @@ describe('TimelineDataSource', () => {
       );
       await source.refresh(refreshWindow);
 
-      expect(source.hasRecordingAt(timeOutsideRecording)).toBe(false);
+      expect(source.getRecordingCameraIDsAt(timeOutsideRecording)).toEqual(new Set());
     });
 
-    it('should respect the camera filter', async () => {
+    it('should identify cameras with footage even when multiple recording hours overlap', async () => {
       const source = createSource(
         createTestCameraManager(),
         mock<FoldersManager>(),
@@ -1225,8 +1276,20 @@ describe('TimelineDataSource', () => {
       );
       await source.refresh(refreshWindow);
 
-      expect(source.hasRecordingAt(timeInsideRecording, 'camera-1')).toBe(true);
-      expect(source.hasRecordingAt(timeInsideRecording, 'camera-2')).toBe(false);
+      source.dataset.add({
+        id: 'camera-2-segment',
+        type: 'background',
+        group: 'camera/camera-2',
+        start: timeInsideRecording.getTime(),
+        end: timeOutsideRecording.getTime(),
+        content: '',
+      });
+      expect(source.getRecordingCameraIDsAt(timeInsideRecording)).toEqual(
+        new Set(['camera-1', 'camera-2']),
+      );
+      expect(source.getRecordingCameraIDsAt(timeOutsideRecording)).toEqual(
+        new Set(['camera-2']),
+      );
     });
 
     it('should ignore recordings without an end time', async () => {
@@ -1245,7 +1308,7 @@ describe('TimelineDataSource', () => {
         type: 'background',
       });
 
-      expect(source.hasRecordingAt(timeInsideRecording)).toBe(false);
+      expect(source.getRecordingCameraIDsAt(timeInsideRecording)).toEqual(new Set());
     });
   });
 

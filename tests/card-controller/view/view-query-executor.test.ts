@@ -218,7 +218,7 @@ describe('ViewQueryExecutor', () => {
         expect(allCameraIDs?.size).toBeGreaterThan(1);
       });
 
-      it('should not fetch anything if configured for no thumbnails', async () => {
+      it('should not fetch anything without thumbnails or a timeline', async () => {
         const viewQueryExecutor = new ViewQueryExecutor(
           createPopulatedAPI({
             live: {
@@ -241,6 +241,19 @@ describe('ViewQueryExecutor', () => {
 
         expect(view.query).toBeNull();
         expect(view.queryResults).toBeNull();
+      });
+
+      it('should populate the timeline even with thumbnails disabled', async () => {
+        const executor = new ViewQueryExecutor(
+          createPopulatedAPI({
+            live: {
+              controls: { thumbnails: { mode: 'none' }, timeline: { mode: 'below' } },
+            },
+          }),
+        );
+        const view = createView({ view: 'live', camera: 'camera.office' });
+        applyViewModifiers(view, await executor.getNewQueryModifiers(view));
+        expect(view.query?.hasNodes()).toBe(true);
       });
 
       describe('media type resolution', () => {
@@ -501,13 +514,15 @@ describe('ViewQueryExecutor', () => {
           });
         });
 
-        it('should unset timeline for non-live views', async () => {
+        it('should clear the scrub session and timeline window on ordinary navigation', async () => {
           const viewQueryExecutor = new ViewQueryExecutor(createPopulatedAPI());
           const view = createView({
             view: 'clips',
             camera: 'camera.office',
             context: {
+              mediaViewer: { scrubbing: true },
               timeline: {
+                scrubOrigin: 'live',
                 window: {
                   start: new Date('2024-07-21T12:22:06.000Z'),
                   end: new Date('2024-07-21T13:22:06.000Z'),
@@ -519,7 +534,7 @@ describe('ViewQueryExecutor', () => {
           const modifiers = await viewQueryExecutor.getNewQueryModifiers(view);
           applyViewModifiers(view, modifiers);
 
-          expect(view.context).toEqual({ timeline: {} });
+          expect(view.context).toEqual({ mediaViewer: {}, timeline: {} });
         });
       });
 

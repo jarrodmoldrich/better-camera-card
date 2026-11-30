@@ -8,6 +8,7 @@ import {
 } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import { classMap } from 'lit/directives/class-map.js';
+import { styleMap } from 'lit/directives/style-map.js';
 
 import type { CameraManager } from '../camera-manager/manager.js';
 import type { CallSession } from '../card-controller/call/types.js';
@@ -18,6 +19,8 @@ import type { MicrophoneManager } from '../card-controller/microphone-manager.js
 import type { MicrophoneState } from '../card-controller/types.js';
 import type { ViewItemManager } from '../card-controller/view/item-manager.js';
 import type { ViewManagerEpoch } from '../card-controller/view/types.js';
+import { ScrubPaneSizeController } from '../components-lib/scrub-pane-size-controller.js';
+import { getMiniTimelineSource } from '../components-lib/timeline/mini-timeline.js';
 import type { ConditionStateManagerReadonlyInterface } from '../condition-trigger/conditions/types.js';
 import type {
   AdvancedCameraCardConfig,
@@ -97,6 +100,15 @@ export class AdvancedCameraCardViews extends LitElement {
   @property({ attribute: false })
   public conditionStateManager?: ConditionStateManagerReadonlyInterface;
 
+  private _scrubPaneSize = new ScrubPaneSizeController(
+    this,
+    () => (this.hide ? null : this.viewManagerEpoch?.manager.getView() ?? null),
+    () =>
+      this.renderRoot.querySelector(
+        'advanced-camera-card-viewer, advanced-camera-card-live:not(.hidden)',
+      ),
+  );
+
   protected willUpdate(changedProps: PropertyValues): void {
     if (changedProps.has('viewManagerEpoch') || changedProps.has('config')) {
       const view = this.viewManagerEpoch?.manager.getView();
@@ -151,6 +163,7 @@ export class AdvancedCameraCardViews extends LitElement {
     const overallClasses = {
       hidden: !!this.hide,
     };
+    const mediaPaneStyle = styleMap({ aspectRatio: this._scrubPaneSize.aspectRatio });
 
     const thumbnailConfig = view?.is('live')
       ? this.config.live.controls.thumbnails
@@ -160,17 +173,10 @@ export class AdvancedCameraCardViews extends LitElement {
           ? this.config.timeline.controls.thumbnails
           : undefined;
 
-    const miniTimelineConfig = view?.is('live')
-      ? this.config.live.controls.timeline
-      : view?.isViewerView()
-        ? this.config.media_viewer.controls.timeline.mode !== 'none'
-          ? this.config.media_viewer.controls.timeline
-          : // Inherit the live timeline config so that timeline-driven
-            // scrubbing/playback keeps a single card state: the timeline stays
-            // where it is when the media pane switches between live and
-            // playback.
-            this.config.live.controls.timeline
-        : undefined;
+    const timelineSource = getMiniTimelineSource(view);
+    const miniTimelineConfig = timelineSource
+      ? this.config[timelineSource].controls.timeline
+      : undefined;
 
     const cameraConfig = view?.camera
       ? this.cameraManager?.getStore().getCameraConfig(view.camera) ?? null
@@ -216,6 +222,7 @@ export class AdvancedCameraCardViews extends LitElement {
       ${!this.hide && view?.isViewerView()
         ? html`
             <advanced-camera-card-viewer
+              style=${mediaPaneStyle}
               .hass=${this.hass}
               .viewManagerEpoch=${this.viewManagerEpoch}
               .viewerConfig=${this.config.media_viewer}
@@ -256,6 +263,7 @@ export class AdvancedCameraCardViews extends LitElement {
         this._shouldLivePreload() || (!this.hide && view?.is('live'))
           ? html`
               <advanced-camera-card-live
+                style=${mediaPaneStyle}
                 .hass=${this.hass}
                 .stateWatcher=${this.stateWatcher}
                 .viewManagerEpoch=${this.viewManagerEpoch}

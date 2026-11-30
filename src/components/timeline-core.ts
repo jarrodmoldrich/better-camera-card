@@ -163,6 +163,16 @@ export class AdvancedCameraCardTimelineCore extends LitElement {
   private _refTimeline: Ref<HTMLElement> = createRef();
   private _controller: TimelineController = new TimelineController(this);
 
+  public connectedCallback(): void {
+    super.connectedCallback();
+    this.requestUpdate();
+  }
+
+  public disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this._controller.destroyTimeline();
+  }
+
   protected render(): TemplateResult | void {
     if (!this.hass || !this.timelineConfig) {
       return;

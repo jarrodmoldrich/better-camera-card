@@ -135,7 +135,10 @@ export class ViewQueryExecutor {
 
     switch (view.view) {
       case 'live':
-        if (config.live.controls.thumbnails.mode !== 'none') {
+        if (
+          config.live.controls.thumbnails.mode !== 'none' ||
+          config.live.controls.timeline.mode !== 'none'
+        ) {
           viewModifiers.push(...(await getDefaultQueryModifiers()));
         }
         break;
@@ -212,6 +215,10 @@ export class ViewQueryExecutor {
     }
 
     viewModifiers.push(...this._getTimelineWindowViewModifier(view));
+    viewModifiers.push(
+      new RemoveContextPropertyViewModifier('mediaViewer', 'scrubbing'),
+      new RemoveContextPropertyViewModifier('timeline', 'scrubOrigin'),
+    );
     viewModifiers.push(
       ...this._getSeekTimeModifier(queryExecutorOptions?.selectResult?.time?.time),
     );

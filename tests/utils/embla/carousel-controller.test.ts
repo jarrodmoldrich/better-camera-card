@@ -280,6 +280,24 @@ describe('CarouselController', () => {
     );
   });
 
+  it('should show the requested slide of the new collection', () => {
+    const children = createTestSlideNodes();
+    const parent = createParent({ children });
+    new CarouselController(createRoot(), parent, {
+      getIndexAfterSlidesChange: () => children.length,
+    });
+    const embla = getEmblaApi();
+    embla?.slideNodes.mockReturnValue(children);
+    const added = document.createElement('div');
+    parent.appendChild(added);
+    callMutationHandler();
+
+    expect(embla?.reInit).toHaveBeenCalledWith({
+      slides: [...children, added],
+      startIndex: children.length,
+    });
+  });
+
   it('should reinit carousel when children are added', () => {
     const children = createTestSlideNodes();
     const root = createRoot();

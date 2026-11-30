@@ -1,14 +1,19 @@
 import { assert, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { MEDIA_LOADING_TIMEOUT_SECONDS } from '../../../src/components-lib/media-load-watchdog-controller';
+import type { AdvancedCameraCardViewerCarousel } from '../../../src/components/viewer/carousel';
+import type { AdvancedCameraCardViews } from '../../../src/components/views';
 import type { PartialAdvancedCameraCardConfig } from '../../../src/config/types';
-import { clickElement, deepQuery } from '../../browser/dom';
+import type { ResolvedMedia } from '../../../src/ha/types';
+import { QueryResults } from '../../../src/view/query-results';
+import { clickElement, deepQuery, deepQueryAll } from '../../browser/dom';
 import {
   createTestFrigateEvent,
   EVENT_TIME_NEWER,
   EVENT_TIME_OLDER,
   mountCardWithFrigate,
 } from '../../browser/fake-frigate';
+import { CLIP_FIXTURE_FILENAME, createFixtureURL } from '../../browser/fixtures';
 import type { MountedCard } from '../../browser/mounted-card';
 import { createFailingMediaURL, useTestMedia } from '../../browser/test-media';
 import {
@@ -277,5 +282,172 @@ describe('AdvancedCameraCardViewerCarousel', () => {
     expect(parseFloat(carousel.style.maxHeight)).toBe(
       carousel.getBoundingClientRect().height,
     );
+  });
+
+  it.each(['before', 'after'])(
+    'should keep the pane in place when released %s the clip loads',
+    async (release) => {
+      const { card, hass } = await mountCardWithFrigate([EVENTS[1]], {
+        view: { default: 'clips' },
+      });
+      await waitForThumbnails(card, 1);
+      const views = await card.waitForSelector<AdvancedCameraCardViews>(
+        'advanced-camera-card-views',
+      );
+      const manager = views.viewManagerEpoch?.manager;
+      assert(manager);
+      manager.setViewByParameters({ params: { view: 'live' } });
+      await card.events.waitForFirst('advanced-camera-card:media:loaded');
+      const live = await card.waitForSelector('advanced-camera-card-live');
+      const before = live.getBoundingClientRect();
+      expect(before.height).toBeGreaterThan(0);
+      let provideClip: ((media: ResolvedMedia) => void) | undefined;
+      hass.registerCommand(
+        'media_source/resolve_media',
+        () => new Promise<ResolvedMedia>((resolve) => (provideClip = resolve)),
+      );
+      manager.setViewByParameters({
+        params: {
+          view: 'media',
+          context: {
+            mediaViewer: { seek: new Date(EVENT_TIME_NEWER * 1000), scrubbing: true },
+          },
+        },
+      });
+      const viewer = await card.waitForSelector('advanced-camera-card-viewer');
+      await card.waitForSelector('advanced-camera-card-viewer-provider');
+      expect(viewer.getBoundingClientRect().height).toBeCloseTo(before.height, 0);
+
+      let rejectLookup: ((err: Error) => void) | undefined;
+      if (release === 'before') {
+        assert(views.cameraManager);
+        vi.spyOn(views.cameraManager, 'getMediaSeekTime').mockImplementation(
+          () => new Promise((_resolve, reject) => (rejectLookup = reject)),
+        );
+        manager.setViewWithMergedContext({ mediaViewer: { scrubbing: false } });
+        await new Promise(requestAnimationFrame);
+        expect(viewer.getBoundingClientRect().height).toBeCloseTo(before.height, 0);
+      }
+
+      assert(provideClip);
+      provideClip({
+        url: createFixtureURL(CLIP_FIXTURE_FILENAME),
+        mime_type: 'video/webm',
+      });
+      await card.events.waitForCount('advanced-camera-card:media:loaded', 2);
+      const video = await card.waitForSelector<HTMLVideoElement>('video');
+      await new Promise(requestAnimationFrame);
+      expect(video.paused).toBe(true);
+      if (release === 'after') {
+        expect(viewer.getBoundingClientRect().height).toBeCloseTo(before.height, 0);
+        manager.setViewWithMergedContext({ mediaViewer: { scrubbing: false } });
+      } else {
+        assert(rejectLookup);
+        rejectLookup(new Error('Segment lookup unavailable'));
+      }
+      await vi.waitFor(() => {
+        expect(video.paused).toBe(false);
+        const bounds = video.getBoundingClientRect();
+        const pane = viewer.getBoundingClientRect();
+        expect(bounds.top).toBeCloseTo(pane.top, 0);
+        expect(bounds.left).toBeCloseTo(pane.left, 0);
+        expect(bounds.bottom).toBeCloseTo(pane.bottom, 0);
+        expect(bounds.right).toBeCloseTo(pane.right, 0);
+        expect(pane.height).toBeCloseTo(
+          (pane.width * video.videoHeight) / video.videoWidth,
+          0,
+        );
+      });
+
+      const clipHeight = viewer.getBoundingClientRect().height;
+      manager.setViewByParameters({
+        params: { view: 'live', context: { mediaViewer: { scrubbing: true } } },
+      });
+      const liveAgain = await card.waitForSelector('advanced-camera-card-live');
+      await card.events.waitForCount('advanced-camera-card:media:loaded', 3);
+      expect(liveAgain.getBoundingClientRect().height).toBeCloseTo(clipHeight, 0);
+      manager.setViewWithMergedContext({ mediaViewer: { scrubbing: false } });
+      await vi.waitFor(() =>
+        expect(liveAgain.getBoundingClientRect().height).toBeCloseTo(before.height, 0),
+      );
+    },
+  );
+
+  it('should not rewind to a slower scrub seek after playback resumes', async () => {
+    const card = await mountViewer();
+    const carousel = await card.waitForSelector<AdvancedCameraCardViewerCarousel>(
+      'advanced-camera-card-viewer-carousel',
+    );
+    const manager = carousel.viewManagerEpoch?.manager;
+    assert(manager && carousel.cameraManager);
+    const video = await card.waitForSelector<HTMLVideoElement>('video');
+    let resolvePreview: ((seconds: number) => void) | undefined;
+    let resolveRelease: ((seconds: number) => void) | undefined;
+    const getSeekTime = vi
+      .spyOn(carousel.cameraManager, 'getMediaSeekTime')
+      .mockReturnValueOnce(new Promise((resolve) => (resolvePreview = resolve)))
+      .mockReturnValueOnce(new Promise((resolve) => (resolveRelease = resolve)));
+    manager.setViewWithMergedContext({
+      mediaViewer: { seek: new Date((EVENT_TIME_NEWER + 1) * 1000), scrubbing: true },
+    });
+    await vi.waitFor(() => {
+      expect(getSeekTime).toHaveBeenCalled();
+      expect(video.paused).toBe(true);
+    });
+
+    manager.setViewWithMergedContext({
+      mediaViewer: { seek: new Date((EVENT_TIME_NEWER + 6) * 1000), scrubbing: false },
+    });
+    // More than one epoch can be delivered before the carousel renders.
+    manager.setViewWithMergedContext({ ptzControls: { enabled: false } });
+    await vi.waitFor(() => expect(getSeekTime).toHaveBeenCalledTimes(2));
+    expect(video.paused).toBe(true);
+    assert(resolveRelease);
+    resolveRelease(6);
+    await vi.waitFor(() => {
+      expect(video.currentTime).toBeGreaterThanOrEqual(6);
+      expect(video.paused).toBe(false);
+    });
+    assert(resolvePreview);
+    resolvePreview(1);
+    await new Promise(requestAnimationFrame);
+    expect(video.currentTime).toBeGreaterThanOrEqual(6);
+  });
+
+  it('should frame the selected clip when a scrub replaces the result window', async () => {
+    const card = await mountViewer();
+    const carousel = await card.waitForSelector<AdvancedCameraCardViewerCarousel>(
+      'advanced-camera-card-viewer-carousel',
+    );
+    const manager = carousel.viewManagerEpoch?.manager;
+    const results = manager?.getView()?.queryResults;
+    assert(manager && results);
+    const older = results.getResults()?.[0];
+    assert(older);
+    manager.setViewByParameters({
+      params: { queryResults: new QueryResults({ results: [older] }) },
+    });
+    await card.waitForRender(
+      () => deepQueryAll(carousel, '.embla__slide').length === 1 || null,
+      'the smaller result window',
+    );
+    manager.setViewByParameters({
+      params: {
+        queryResults: results,
+        context: {
+          mediaViewer: { seek: new Date(EVENT_TIME_NEWER * 1000), scrubbing: true },
+        },
+      },
+    });
+    const src = await card.waitForSelector('source[src*="event=newer"]');
+    manager.setViewWithMergedContext({ mediaViewer: { scrubbing: false } });
+    assert(src.parentElement);
+    const video = src.parentElement;
+    await vi.waitFor(() => {
+      expect(video.getBoundingClientRect().left).toBeCloseTo(
+        carousel.getBoundingClientRect().left,
+        0,
+      );
+    });
   });
 });

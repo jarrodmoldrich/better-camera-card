@@ -19,6 +19,8 @@ import { convertRangeToCacheFriendlyTimes } from '../../camera-manager/utils/ran
 import type { FoldersManager } from '../../card-controller/folders/manager';
 import type { ViewItemManager } from '../../card-controller/view/item-manager';
 import { MergeContextViewModifier } from '../../card-controller/view/modifiers/merge-context';
+import { RemoveContextPropertyViewModifier } from '../../card-controller/view/modifiers/remove-context-property';
+import { sortItems } from '../../card-controller/view/sort';
 import type { ViewManagerEpoch } from '../../card-controller/view/types';
 import type { ConditionStateManagerReadonlyInterface } from '../../condition-trigger/conditions/types';
 import type { AdvancedCameraCardView } from '../../config/schema/common/const';
@@ -30,7 +32,12 @@ import type {
 import { configDefaults } from '../../config/schema/types';
 import type { HomeAssistant } from '../../ha/types';
 import { stopEventFromActivatingCardWideActions } from '../../utils/action';
-import { formatDateAndTime, isHoverableDevice, isTruthy } from '../../utils/basic';
+import {
+  errorToConsole,
+  formatDateAndTime,
+  isHoverableDevice,
+  isTruthy,
+} from '../../utils/basic';
 import { findBestMediaTimeIndex } from '../../utils/find-best-media-time-index';
 import { fireAdvancedCameraCardEvent } from '../../utils/fire-advanced-camera-card-event';
 import { ViewItemClassifier } from '../../view/item-classifier';
@@ -39,6 +46,7 @@ import type { UnifiedQuery } from '../../view/unified-query';
 import { UnifiedQueryTransformer } from '../../view/unified-query-transformer';
 import { mergeViewContext } from '../../view/view';
 import { resolveThumbnailStyle } from '../thumbnail/resolve-style';
+import { getMiniTimelineSource } from './mini-timeline';
 import {
   canMediaBeShownAsTimelineItem,
   TimelineDataSource,
@@ -99,14 +107,13 @@ export class TimelineController {
 
   // Need a way to separate when a user clicks (to pan the timeline) vs when a
   // user clicks (to choose a recording (non-event) to play).
-  private _pointerHeld:
-    | (TimelineEventPropertiesResult & { window?: TimelineWindow })
-    | null = null;
+  private _pointerHeld: { id: number; time: Date; window: TimelineWindow } | null = null;
   private _ignoreClick = false;
 
   // The most recent scrub target time for the drag in progress (if any). Used
   // to finalize the scrub (resume playback) when the pointer is released.
   private _scrubTarget: Date | null = null;
+  private _scrubRequest = 0;
 
   constructor(host: LitElement) {
     this._host = host;
@@ -117,12 +124,20 @@ export class TimelineController {
   }
 
   public destroyTimeline(): void {
+    this._throttledSetViewDuringRangeChange.cancel();
+    ++this._scrubRequest;
+    const manager = this._viewManagerEpoch?.manager;
+    if (this._pointerHeld && manager?.getView()?.context?.mediaViewer?.scrubbing) {
+      manager.setViewWithMergedContext({ mediaViewer: { scrubbing: false } });
+    }
+    this._viewManagerEpoch = null;
     this._timeline?.destroy();
     this._timeline = null;
     this._targetBarVisible = false;
     this._pointerHeld = null;
     this._scrubTarget = null;
     this._removePointerListeners();
+    this._timelineElement = null;
   }
 
   /**
@@ -303,15 +318,9 @@ export class TimelineController {
     // This complexity exists to ensure we can tell between a drag that causes
     // the timeline zoom/range to change, and a 'static' click on the timeline
     // (which may need to trigger a card wide event).
-    this._addPointerListeners();
+    this._timelineElement.addEventListener('pointerdown', this._pointerDownHandler);
 
     return true;
-  }
-
-  private _addPointerListeners(): void {
-    this._timelineElement?.addEventListener('pointerdown', this._pointerDownHandler);
-    window.addEventListener('pointerup', this._pointerUpHandler);
-    window.addEventListener('pointercancel', this._pointerUpHandler);
   }
 
   private _removePointerListeners(): void {
@@ -321,21 +330,25 @@ export class TimelineController {
   }
 
   private _pointerDownHandler = (ev: PointerEvent): void => {
-    if (!this._timeline) {
+    if (!this._timeline || !ev.isPrimary || ev.button !== 0) {
       return;
     }
-    const window = this._timeline.getWindow();
     this._pointerHeld = {
-      ...this._timeline.getEventProperties(ev),
-      window,
+      id: ev.pointerId,
+      time: this._timeline.getEventProperties(ev).time,
+      window: this._timeline.getWindow(),
     };
     this._ignoreClick = false;
+    window.addEventListener('pointerup', this._pointerUpHandler);
+    window.addEventListener('pointercancel', this._pointerUpHandler);
   };
 
-  private _pointerUpHandler = (): void => {
-    if (!this._pointerHeld) {
+  private _pointerUpHandler = (ev: PointerEvent): void => {
+    if (this._pointerHeld?.id !== ev.pointerId) {
       return;
     }
+    window.removeEventListener('pointerup', this._pointerUpHandler);
+    window.removeEventListener('pointercancel', this._pointerUpHandler);
     this._pointerHeld = null;
     this._removeTargetBar();
     this._finalizeScrub();
@@ -399,7 +412,7 @@ export class TimelineController {
   }
 
   private _removeTargetBar(): void {
-    this._host.removeAttribute('target-bar-direction');
+    this._host.removeAttribute('target-bar-marker-direction');
     if (this._targetBarVisible) {
       this._timeline?.removeCustomTime(TIMELINE_TARGET_BAR_ID);
       this._targetBarVisible = false;
@@ -437,6 +450,14 @@ export class TimelineController {
         this._setTargetBarAppropriately(targetTime);
       }
 
+      if (this.getEffectivePanMode() === 'scrub') {
+        if (!this._pointerHeld) {
+          return;
+        }
+        // Release must commit the last physical position, even when its
+        // preview frame was throttled.
+        this._scrubTarget = targetTime;
+      }
       void this._throttledSetViewDuringRangeChange(targetTime, properties);
     }
   }
@@ -454,7 +475,6 @@ export class TimelineController {
     }
 
     if (panMode === 'scrub') {
-      this._scrubTarget = targetTime;
       await this._scrubTo(targetTime, {
         window: { start: properties.start, end: properties.end },
         scrubbing: true,
@@ -539,93 +559,155 @@ export class TimelineController {
    */
   private async _scrubTo(
     targetTime: Date,
-    options: { window: TimelineWindow; scrubbing: boolean },
+    options: {
+      window: TimelineWindow;
+      scrubbing: boolean;
+      live?: boolean;
+      item?: AdvancedCameraCardTimelineItem | null;
+    },
   ): Promise<void> {
-    const view = this._viewManagerEpoch?.manager.getView();
-    if (!view || !this._timeline) {
+    const request = ++this._scrubRequest;
+    const manager = this._viewManagerEpoch?.manager;
+    const view = manager?.getView();
+    const source = this._source;
+    const scrubOrigin = getMiniTimelineSource(view);
+    if (!manager || !view || !source || !this._timeline || !scrubOrigin) {
       return;
     }
 
-    const timelineContext = this._getTimelineContext(options.window);
-
-    if (targetTime.getTime() >= Date.now()) {
-      // Avoid view churn if the view is already live and not marked as
-      // scrubbing.
-      if (!view.is('live') || view.context?.mediaViewer?.scrubbing) {
-        this._viewManagerEpoch?.manager.setViewByParameters({
-          params: { view: 'live' },
-          modifiers: [
-            new MergeContextViewModifier({
-              mediaViewer: { scrubbing: false },
-              ...timelineContext,
-            }),
-          ],
-        });
-      }
-      return;
-    }
-
-    const mediaViewerContext = {
-      mediaViewer: { seek: targetTime, scrubbing: options.scrubbing },
-    };
-
-    // Prefer seeking within media already in the view results (cheap and
-    // synchronous).
-    const newResults =
-      view.queryResults
-        ?.clone()
-        .selectBestResult(
-          (mediaArray) =>
-            findBestMediaTimeIndex(mediaArray, targetTime, view.camera ?? undefined),
-          {
-            allCameras: true,
-            main: true,
-          },
-        ) ?? null;
-    const selectedItem = newResults?.getSelectedResult();
-    const selectedMedia =
-      selectedItem && ViewItemClassifier.isMedia(selectedItem) ? selectedItem : null;
-
-    if (selectedMedia?.includesTime(targetTime)) {
-      const selectedCamera = selectedMedia.getCameraID();
-      this._viewManagerEpoch?.manager.setViewByParameters({
-        params: {
-          ...(selectedCamera && { camera: selectedCamera }),
-          view: 'media',
-          queryResults: newResults,
-        },
+    const timeline = { window: options.window, scrubOrigin };
+    if (options.live || targetTime >= new Date()) {
+      manager.setViewByParameters({
+        params: { view: 'live' },
         modifiers: [
-          new MergeContextViewModifier({ ...mediaViewerContext, ...timelineContext }),
+          new RemoveContextPropertyViewModifier('mediaViewer', 'seek'),
+          new MergeContextViewModifier({
+            timeline,
+            mediaViewer: { scrubbing: options.scrubbing },
+          }),
+          ...(!options.scrubbing
+            ? [new RemoveContextPropertyViewModifier('timeline', 'scrubOrigin')]
+            : []),
         ],
       });
       return;
     }
 
-    // Otherwise fall back to fetching the recordings that cover the target
-    // time. Results are cached, so this is cheap after the first fetch in a
-    // given window, and subsequent scrub updates within the fetched recordings
-    // take the synchronous path above.
-    if (this._source?.hasRecordingAt(targetTime)) {
-      const query = this._source.buildRecordingsWindowedQuery(
-        convertRangeToCacheFriendlyTimes(this._getPrefetchWindow(options.window)),
-      );
-      if (query) {
-        await this._viewManagerEpoch?.manager.setViewByParametersWithExistingQuery({
-          baseView: view,
-          params: { view: 'media', query },
-          queryExecutorOptions: {
-            selectResult: {
-              time: { time: targetTime, favorCameraID: view.camera ?? undefined },
-            },
-          },
-          modifiers: [
-            new MergeContextViewModifier({ ...mediaViewerContext, ...timelineContext }),
-          ],
-        });
+    let recordingCameras: Set<string> | null = null;
+    const getRecordingCameras = () =>
+      (recordingCameras ??= source.getRecordingCameraIDsAt(targetTime));
+    const select = (results?: QueryResults | null): QueryResults | null => {
+      const selected = results
+        ?.clone()
+        .resetSelectedResult()
+        .selectBestResult(
+          (items) =>
+            findBestMediaTimeIndex(
+              items,
+              targetTime,
+              view.camera,
+              (media) =>
+                !this._timelineConfig?.show_recordings ||
+                !ViewItemClassifier.isRecording(media) ||
+                getRecordingCameras().has(media.getCameraID() ?? ''),
+            ),
+          { main: true, allCameras: true },
+        );
+      return selected?.hasSelectedResult() ? selected : null;
+    };
+
+    // Clicking an event explicitly selects that event, even when a longer
+    // recording or an overlapping event would win a drag-time selection.
+    let results = options.item?.media
+      ? this._buildQueryResultsFromExistingItem(
+          options.item,
+        )?.demoteMainSelectionToCameraSelection() ?? null
+      : select(view.queryResults);
+    if (!results) {
+      const window = this._getPrefetchWindow(options.window);
+      if (
+        options.scrubbing &&
+        view.isViewerView() &&
+        !view.context?.mediaViewer?.scrubbing
+      ) {
+        // A slow recording lookup must not leave the previous video playing
+        // while the user is holding the timeline.
+        manager.setViewWithMergedContext({ timeline, mediaViewer: { scrubbing: true } });
+      }
+      const stillCurrent = (): boolean => {
+        const current = manager.getView();
+        return (
+          request === this._scrubRequest &&
+          !!current &&
+          current.view === view.view &&
+          current.camera === view.camera &&
+          !current.context?.loading?.query &&
+          current.queryResults?.getSelectedResult() ===
+            view.queryResults?.getSelectedResult()
+        );
+      };
+
+      // The visible timeline can include events outside the view's original
+      // query. On release, also load a newly reached window before selecting.
+      if (!options.scrubbing) {
+        await source.refresh(window);
+        if (!stillCurrent()) {
+          return;
+        }
+        recordingCameras = null;
+      }
+      const visible = source.dataset
+        .get({
+          filter: (item) => !!item.media?.includesTime(targetTime),
+        })
+        .map((item) => item.media)
+        .filter(isTruthy);
+      const existing = view.queryResults?.getResults() ?? [];
+      if (visible.length) {
+        results = select(
+          new QueryResults({ results: sortItems([...existing, ...visible]) }),
+        );
+      } else if (getRecordingCameras().size) {
+        try {
+          const recordings = await source.getRecordings(window);
+          if (!stillCurrent()) {
+            return;
+          }
+          results = select(
+            new QueryResults({ results: sortItems([...existing, ...recordings]) }),
+          );
+        } catch (e) {
+          if (!stillCurrent()) {
+            return;
+          }
+          errorToConsole(e);
+        }
       }
     }
-    // With no media and no recording at the target time the view is left
-    // as-is (the target bar still shows where the user is pointing).
+
+    const selected = results?.getSelectedResult();
+    if (results && ViewItemClassifier.isMedia(selected)) {
+      manager.setViewByParameters({
+        params: {
+          view: 'media',
+          camera: selected.getCameraID() ?? view.camera,
+          queryResults: results,
+        },
+        modifiers: [
+          new MergeContextViewModifier({
+            timeline,
+            mediaViewer: { seek: targetTime, scrubbing: options.scrubbing },
+          }),
+        ],
+      });
+    } else if (view.isViewerView() || view.context?.mediaViewer?.scrubbing) {
+      // No media at this position: keep the last frame, but never leave the
+      // player paused merely because the gesture ended in a gap.
+      manager.setViewWithMergedContext({
+        timeline,
+        mediaViewer: { scrubbing: options.scrubbing },
+      });
+    }
   }
 
   private async _timelineClickHandler(
@@ -662,7 +744,8 @@ export class TimelineController {
       this.getEffectivePanMode() === 'scrub' &&
       this.shouldSupportSeeking() &&
       properties.time &&
-      ['background', 'axis'].includes(properties.what) &&
+      (['background', 'axis', 'current-time'].includes(properties.what) ||
+        (properties.what === 'item' && item)) &&
       this._timeline
     ) {
       // In scrub mode a click on the timeline scrubs to that time in place
@@ -671,6 +754,8 @@ export class TimelineController {
       await this._scrubTo(properties.time, {
         window: this._timeline.getWindow(),
         scrubbing: false,
+        live: properties.what === 'current-time',
+        item,
       });
     } else if (
       this._timelineConfig?.show_recordings &&
@@ -831,8 +916,16 @@ export class TimelineController {
       return;
     }
 
+    // Re-running the view's event query would discard the recording the scrub
+    // selected and unmount the timeline on release.
+    if (this._mini && this.getEffectivePanMode() === 'scrub') {
+      // Drag release already refreshes the scrub window; zoom still needs it.
+      if (properties.event.type !== 'panend') {
+        await this._source?.refresh(this._getPrefetchWindow(properties));
+      }
+      return;
+    }
     await this._source?.refresh(this._getPrefetchWindow(properties));
-
     if (!view.query) {
       return;
     }
@@ -927,7 +1020,15 @@ export class TimelineController {
       // (via fetchIfNecessary) may update the timeline contents which causes
       // the visjs timeline to stop dragging/panning operations which is very
       // disruptive to the user.
-      await this._source?.refresh(prefetchedWindow);
+      const timeline = this._timeline;
+      await this._source.refresh(prefetchedWindow);
+      if (
+        this._timeline !== timeline ||
+        this._viewManagerEpoch?.manager.getView() !== view ||
+        this._pointerHeld
+      ) {
+        return;
+      }
       this._source.addMediaToDataset(view.query, view.queryResults?.getResults());
     }
 

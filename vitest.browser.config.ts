@@ -3,6 +3,10 @@ import { defineConfig } from 'vitest/config';
 
 import { svgPath } from './scripts/vite/plugins/svg-path.js';
 import { getBrowsers, type Browser } from './scripts/vitest/browsers.js';
+import { pointerCommands } from './scripts/vitest/pointer-commands.js';
+import { scrubPreviewProvider } from './scripts/vitest/scrub-preview.js';
+
+const preview = process.env.SCRUB_PREVIEW === '1';
 
 // Browser tests mount the real card in a browser. Their own config rather than
 // a fourth project in `vitest.config.ts`, because `vitest run` executes every
@@ -68,7 +72,10 @@ export default defineConfig({
 
   test: {
     name: 'browser',
-    include: ['tests/**/*.browser.test.ts'],
+    include: preview
+      ? ['tests/components/timeline-scrubbing.browser.test.ts']
+      : ['tests/**/*.browser.test.ts'],
+    ...(preview && { testNamePattern: 'interactive mini timeline preview' }),
 
     // One file at a time. Files otherwise share a browser, in which only one of
     // them can hold focus, so a test driving the keyboard loses it to whichever
@@ -113,7 +120,8 @@ export default defineConfig({
 
     browser: {
       enabled: true,
-      provider: playwright(),
+      provider: preview ? scrubPreviewProvider() : playwright(),
+      commands: pointerCommands,
 
       headless: true,
 
@@ -122,7 +130,15 @@ export default defineConfig({
       // screenshot taken when one fails.
       viewport: { width: 1280, height: 800 },
 
-      instances: getBrowsers().map((browser: Browser) => ({ browser })),
+      instances: (preview ? ['chromium' as const] : getBrowsers()).map(
+        (browser: Browser) => ({ browser }),
+      ),
+      ...(preview && {
+        api: { host: '127.0.0.1' },
+        ui: false,
+        // A person, not Playwright, opens the detached preview.
+        connectTimeout: 24 * 60 * 60 * 1000,
+      }),
 
       screenshotDirectory: '.vitest/screenshots',
     },

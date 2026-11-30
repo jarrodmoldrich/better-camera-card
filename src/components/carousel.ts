@@ -44,6 +44,9 @@ export class AdvancedCameraCardCarousel extends LitElement {
   @property({ attribute: false })
   public selected = 0;
 
+  @property({ attribute: false })
+  public followSelectionOnSlidesChange = false;
+
   private _refParent: Ref<HTMLSlotElement> = createRef();
   private _refRoot: Ref<HTMLElement> = createRef();
   private _carousel: CarouselController | null = null;
@@ -122,6 +125,8 @@ export class AdvancedCameraCardCarousel extends LitElement {
           dragEnabled: this.dragEnabled,
           dragFree: this.dragFree,
           startIndex: this.selected,
+          getIndexAfterSlidesChange: () =>
+            this.followSelectionOnSlidesChange ? this.selected : null,
           transitionEffect: this.transitionEffect,
           loop: this.loop,
           plugins: this.plugins,

@@ -13,6 +13,7 @@ export interface MediaActionsControllerOptions {
   playerSelector: string;
 
   autoPlayConditions?: readonly AutoPlayCondition[];
+  canAutoPlay?: () => boolean;
   autoUnmuteConditions?: readonly AutoUnmuteCondition[];
   autoPauseConditions?: readonly AutoPauseCondition[];
   autoMuteConditions?: readonly AutoMuteCondition[];
@@ -148,7 +149,10 @@ export class MediaActionsController {
     }
   }
   private async _play(index: number): Promise<void> {
-    await (await this._children[index]?.getMediaPlayerController())?.playback?.play();
+    const player = await this._children[index]?.getMediaPlayerController();
+    if (this._options?.canAutoPlay?.() !== false) {
+      await player?.playback?.play();
+    }
   }
   private async _unmuteTargetIfConfigured(
     condition: AutoUnmuteCondition,
