@@ -23,18 +23,21 @@ import {
 } from '../../../browser/test-media';
 import {
   CAMERA_ENTITY,
+  CAMERA_NAME,
   createGenericCameraHASS,
   createStillImageCameraConfig,
   createStillImageCardConfig,
   getBlockNotificationText,
   getStatusBarItem,
   isLiveMediaShowing,
+  RESIZE_LOOP_CONSOLE_ERROR,
   waitUntilObservedVisible,
   type CameraHASSOptions,
   type GenericCameraHASSOptions,
 } from '../../../browser/test-utils';
 
 const SECOND_CAMERA_ENTITY = 'camera.hallway';
+const SECOND_CAMERA_NAME = 'hallway';
 
 const OVERRIDE_ENTITY = 'input_boolean.override';
 
@@ -124,13 +127,8 @@ const mountCardGrid = async (
       ...(options?.entities && { entities: options.entities }),
 
       // The grid observes both its own size and its cells', so a cell resize
-      // can resize the host and vice versa. Chromium reports each round it has
-      // to defer as an uncaught error. How many rounds that takes follows the
-      // browser's frame scheduling, not the card: measured anywhere between
-      // none and three for the same test. So it cannot be counted, only
-      // tolerated, and only for the grid: anywhere else it would mean
-      // something new.
-      toleratedConsoleErrors: [/ResizeObserver loop completed/],
+      // can resize the host and vice versa.
+      toleratedConsoleErrors: [RESIZE_LOOP_CONSOLE_ERROR],
     },
   );
 
@@ -205,7 +203,7 @@ describe('MediaUnavailableIssue', () => {
     // Which camera, not just that something is wrong: with several on screen an
     // issue report that does not say which one leaves the user guessing.
     expect(getBlockNotificationText(card.card)).toContain('Camera entity unavailable');
-    expect(getBlockNotificationText(card.card)).toContain(SECOND_CAMERA_ENTITY);
+    expect(getBlockNotificationText(card.card)).toContain(SECOND_CAMERA_NAME);
   });
 
   it('should leave the cameras that are still working alone', async () => {
@@ -251,7 +249,7 @@ describe('MediaUnavailableIssue', () => {
     await card.events.waitForFirst('advanced-camera-card:issue:trigger');
     await waitForIssueReported(card);
 
-    expect(getBlockNotificationText(card.card)).toContain(SECOND_CAMERA_ENTITY);
+    expect(getBlockNotificationText(card.card)).toContain(SECOND_CAMERA_NAME);
 
     // Nothing here asks the card to try again: the retry runs on its own.
     await card.advanceSeconds(RETRY_EXPONENTIAL_BASE_SECONDS);
@@ -291,7 +289,7 @@ describe('MediaUnavailableIssue', () => {
     await card.events.waitForFirst('advanced-camera-card:issue:trigger');
     await waitForIssueReported(card);
 
-    expect(getBlockNotificationText(card.card)).toContain(SECOND_CAMERA_ENTITY);
+    expect(getBlockNotificationText(card.card)).toContain(SECOND_CAMERA_NAME);
   });
 
   it('should stay silent about a carousel camera that is not on screen', async () => {
@@ -321,7 +319,7 @@ describe('MediaUnavailableIssue', () => {
     await card.clickNextPreviousControl('right');
     await waitForIssueReported(card);
 
-    expect(getBlockNotificationText(card.card)).toContain(SECOND_CAMERA_ENTITY);
+    expect(getBlockNotificationText(card.card)).toContain(SECOND_CAMERA_NAME);
   });
 
   it('should keep an issue across a detach and re-attach', async () => {
@@ -361,7 +359,7 @@ describe('MediaUnavailableIssue', () => {
     await card.clickControl(MEDIA_ISSUE_TITLE);
     const notification = await card.waitForSelector('advanced-camera-card-notification');
 
-    expect(notification.shadowRoot?.textContent).toContain(SECOND_CAMERA_ENTITY);
+    expect(notification.shadowRoot?.textContent).toContain(SECOND_CAMERA_NAME);
     expect(notification.shadowRoot?.textContent).toContain('Media not loading');
   });
 
@@ -377,7 +375,7 @@ describe('MediaUnavailableIssue', () => {
     await waitForIssueReported(card);
 
     expect(getBlockNotificationText(card.card)).toContain('Could not load image');
-    expect(getBlockNotificationText(card.card)).toContain(CAMERA_ENTITY);
+    expect(getBlockNotificationText(card.card)).toContain(CAMERA_NAME);
 
     expect(card.events.getEntries('advanced-camera-card:issue:trigger')).toHaveLength(1);
   });

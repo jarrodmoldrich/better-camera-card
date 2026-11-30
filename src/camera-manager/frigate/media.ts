@@ -1,5 +1,4 @@
 import { fromUnixTime } from 'date-fns';
-import { isEqual } from 'lodash-es';
 
 import type { CameraConfig } from '../../config/schema/cameras';
 import type { Severity } from '../../severity';
@@ -19,6 +18,7 @@ import {
   getRecordingMediaContentID,
   getRecordingTitle,
   getReviewMediaContentID,
+  getReviewPlaybackStartTime,
   getReviewSeverity,
   getReviewThumbnailURL,
   getReviewTitle,
@@ -94,13 +94,6 @@ export class FrigateEventViewMedia extends ViewMedia implements EventViewMedia {
   public getTags(): string[] | null {
     return this._subLabels;
   }
-  public isGroupableWith(that: EventViewMedia): boolean {
-    return (
-      this.getMediaType() === that.getMediaType() &&
-      isEqual(this.getWhere(), that.getWhere()) &&
-      isEqual(this.getWhat(), that.getWhat())
-    );
-  }
 }
 
 export class FrigateRecordingViewMedia extends ViewMedia implements RecordingViewMedia {
@@ -154,18 +147,21 @@ export class FrigateReviewViewMedia extends ViewMedia implements ReviewViewMedia
   private _contentID: string;
   private _thumbnail: string | null;
   private _title: string;
+  private _playbackStartTime: Date;
 
   constructor(
     cameraID: string,
     review: FrigateReview,
     contentID: string,
     thumbnail: string | null,
+    playbackStartTime: Date,
   ) {
     super(ViewMediaType.Review, { cameraID });
     this._review = review;
     this._contentID = contentID;
     this._thumbnail = thumbnail;
     this._title = this._review.data.metadata?.title ?? getReviewTitle(review);
+    this._playbackStartTime = playbackStartTime;
   }
 
   public getID(): string {
@@ -173,6 +169,9 @@ export class FrigateReviewViewMedia extends ViewMedia implements ReviewViewMedia
   }
   public getStartTime(): Date {
     return fromUnixTime(this._review.start_time);
+  }
+  public getPlaybackStartTime(): Date {
+    return this._playbackStartTime;
   }
   public getEndTime(): Date | null {
     return this._review.end_time ? fromUnixTime(this._review.end_time) : null;
@@ -251,6 +250,7 @@ export class FrigateViewMediaFactory {
     recording: FrigateRecording,
     cameraConfig: CameraConfig,
     cameraTitle: string,
+    timeZone: string,
   ): FrigateRecordingViewMedia | null {
     if (!cameraConfig.frigate.client_id || !cameraConfig.frigate.camera_name) {
       return null;
@@ -265,6 +265,7 @@ export class FrigateViewMediaFactory {
         cameraConfig.frigate.client_id,
         cameraConfig.frigate.camera_name,
         recording,
+        timeZone,
       ),
       getRecordingTitle(cameraTitle, recording),
     );
@@ -274,6 +275,7 @@ export class FrigateViewMediaFactory {
     cameraID: string,
     review: FrigateReview,
     cameraConfig: CameraConfig,
+    timeZone: string,
   ): FrigateReviewViewMedia | null {
     if (!cameraConfig.frigate.client_id || !cameraConfig.frigate.camera_name) {
       return null;
@@ -286,8 +288,10 @@ export class FrigateViewMediaFactory {
         cameraConfig.frigate.client_id,
         cameraConfig.frigate.camera_name,
         review,
+        timeZone,
       ),
       getReviewThumbnailURL(cameraConfig.frigate.client_id, review),
+      getReviewPlaybackStartTime(review, timeZone),
     );
   }
 }

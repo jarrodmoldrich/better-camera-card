@@ -8,6 +8,7 @@ import {
   createGenericCameraHASS,
   createStillImageCameraConfig,
   createStillImageCardConfig,
+  RESIZE_LOOP_CONSOLE_ERROR,
 } from '../../browser/test-utils';
 
 // Enough cameras to fill a 2-column grid beyond a single row.
@@ -56,11 +57,9 @@ const mountGrid = async (): Promise<MountedCard> =>
     {
       width: '600px',
 
-      // A cell resize can resize the grid host and vice versa, and a browser
-      // reports each round it has to defer as an uncaught error. How many
-      // rounds that takes follows the browser's frame scheduling, not the card,
-      // so it cannot be counted, only tolerated.
-      toleratedConsoleErrors: [/ResizeObserver loop completed/],
+      // The grid observes both its own size and its cells', so a cell resize
+      // can resize the host and vice versa.
+      toleratedConsoleErrors: [RESIZE_LOOP_CONSOLE_ERROR],
     },
   );
 
@@ -102,6 +101,12 @@ const getGeometry = (card: MountedCard): string =>
 // Wait for the cells to stop changing size. Geometry can change with no DOM
 // mutation, so this polls frames rather than waiting on the card to render.
 const waitForQuietGrid = async (card: MountedCard): Promise<HTMLElement[]> => {
+  // Wait for the correct number of cells to render, before assessing quietness.
+  await card.waitForRender(
+    () => getCells(card).length === CAMERA_ENTITIES.length || null,
+    'the grid drawing a cell per camera',
+  );
+
   let previous: string | null = null;
   let quietFrames = 0;
 

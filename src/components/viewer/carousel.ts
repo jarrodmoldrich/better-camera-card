@@ -34,6 +34,7 @@ import type { CarouselSelected } from '../../utils/embla/carousel-controller.js'
 import { getTextDirection } from '../../utils/text-direction.js';
 import { ViewItemClassifier } from '../../view/item-classifier.js';
 import type { ViewMedia } from '../../view/item.js';
+import { getMediaSeekTarget } from '../../view/media-seek-target.js';
 
 import '../carousel';
 import '../next-prev-control.js';
@@ -444,31 +445,27 @@ export class AdvancedCameraCardViewerCarousel extends LitElement {
       return;
     }
 
-    const view = this.viewManagerEpoch?.manager.getView();
-    const seek = view?.context?.mediaViewer?.seek ?? selectedMedia.getStartTime();
+    const view = this.viewManagerEpoch?.manager.getView() ?? null;
+    const seek = getMediaSeekTarget(view, selectedMedia);
 
     if (!seek) {
       return;
     }
 
-    const scrubbing = !!view?.context?.mediaViewer?.scrubbing;
-    const seekTimeInMedia = selectedMedia.includesTime(seek);
-    this.toggleAttribute('unseekable', !seekTimeInMedia);
-
-    // While actively scrubbing, playback stays paused so only the nearest
-    // available frame is shown; once scrubbing ends playback buffers/resumes.
-    if ((!seekTimeInMedia || scrubbing) && !mediaPlayerController.playback?.isPaused()) {
+    this.toggleAttribute('unseekable', !seek.inMedia);
+    const shouldPlay = seek.inMedia && !view?.context?.mediaViewer?.scrubbing;
+    if (!shouldPlay && !mediaPlayerController.playback?.isPaused()) {
       void mediaPlayerController.playback?.pause();
-    } else if (
-      seekTimeInMedia &&
-      !scrubbing &&
-      mediaPlayerController.playback?.isPaused()
-    ) {
+    } else if (shouldPlay && mediaPlayerController.playback?.isPaused()) {
       void mediaPlayerController.playback?.play();
     }
 
+    if (!seek.inMedia) {
+      return;
+    }
+
     const seekTime =
-      (await this.cameraManager?.getMediaSeekTime(selectedMedia, seek)) ?? null;
+      (await this.cameraManager?.getMediaSeekTime(selectedMedia, seek.time)) ?? null;
 
     if (seekTime !== null) {
       void mediaPlayerController.seek?.(seekTime);
